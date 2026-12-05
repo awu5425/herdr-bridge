@@ -185,7 +185,12 @@ class BridgeDaemon:
         for addr, term in self.hc_terminals.items():
             labels = term.get("labels") or {}
             pane_id = labels.get("tui.pane")
-            if pane_id and pane_id in self.panes and self.store.get_by_pane(pane_id) is None:
+            if (
+                pane_id
+                and labels.get("tui.attached") != "0"
+                and pane_id in self.panes
+                and self.store.get_by_pane(pane_id) is None
+            ):
                 pane = self.panes[pane_id]
                 self.store.bind(
                     pane_id=pane_id,
@@ -272,6 +277,8 @@ class BridgeDaemon:
         elif etype == "workspace_closed":
             ws_id = str(data.get("workspace_id", ""))
             self.workspaces.pop(ws_id, None)
+            if ws_id:
+                await self._close_panes_for_scope(workspace_id=ws_id)
 
         elif etype == "tab_created":
             tab = data.get("tab")
@@ -289,6 +296,8 @@ class BridgeDaemon:
         elif etype == "tab_closed":
             tab_id = str(data.get("tab_id", ""))
             self.tabs.pop(tab_id, None)
+            if tab_id:
+                await self._close_panes_for_scope(tab_id=tab_id)
 
         elif etype in ("pane_created", "pane_updated"):
             pane = data.get("pane")
@@ -327,6 +336,30 @@ class BridgeDaemon:
                 await self._handle_pane_closed(pid)
 
         self._write_status()
+
+    async def _close_panes_for_scope(
+        self,
+        *,
+        workspace_id: str | None = None,
+        tab_id: str | None = None,
+    ) -> None:
+        pane_ids: set[str] = set()
+        for pid, pane in list(self.panes.items()):
+            if workspace_id is not None and str(pane.get("workspace_id", "")) == workspace_id:
+                pane_ids.add(pid)
+            elif tab_id is not None and str(pane.get("tab_id", "")) == tab_id:
+                pane_ids.add(pid)
+        for b in self.store.all_bindings():
+            pane = self.panes.get(b.pane_id)
+            b_ws = str(pane.get("workspace_id", "")) if pane else b.workspace_id
+            b_tab = str(pane.get("tab_id", "")) if pane else b.tab_id
+            if (workspace_id is not None and b_ws == workspace_id) or (
+                tab_id is not None and b_tab == tab_id
+            ):
+                pane_ids.add(b.pane_id)
+        for pid in sorted(pane_ids):
+            self.panes.pop(pid, None)
+            await self._handle_pane_closed(pid)
 
     async def _sync_workspace_panes(self, workspace_id: str) -> None:
         for binding in self.store.all_bindings():
@@ -386,30 +419,66 @@ class BridgeDaemon:
                 self.hc_terminals.get(addr, {"address": addr, "state": "live", "labels": {}})
             )
             if ev_type == "foreground":
-                existing["foreground"] = data
+                existing["foreground"] = data["foreground"] if "foreground" in data else data
             elif ev_type == "status":
+                # Ignore secondary (non-root) OSC 7501 records carrying an id
+                if data.get("id"):
+                    return None
                 if "status" in data:
                     existing["status"] = data["status"]
-                    if "status_ms" in data:
-                        existing["status_ms"] = data["status_ms"]
-                    if "reported" in data:
-                        existing["reported"] = data["reported"]
-                    if "turn" in data:
-                        existing["turn"] = data["turn"]
+                    for opt in ("status_ms", "reported", "turn"):
+                        if opt in data:
+                            existing[opt] = data[opt]
                 else:
                     existing["status"] = data
                     existing["reported"] = True
-            elif ev_type in ("title", "labels", "keep", "turn"):
-                existing.update(data)
+            elif ev_type == "turn":
+                # turn events carry agent turn/state (e.g. state="done"), never Terminal.state
+                for field in ("turn", "status_ms"):
+                    if field in data:
+                        existing[field] = data[field]
+            elif ev_type == "title":
+                if "title" in data:
+                    existing["title"] = data["title"]
+            elif ev_type == "labels":
+                if isinstance(data.get("labels"), dict):
+                    existing["labels"] = data["labels"]
+            elif ev_type == "keep":
+                if "keep" in data:
+                    existing["keep"] = data["keep"]
+            elif ev_type == "size":
+                for field in ("cols", "rows"):
+                    if field in data:
+                        existing[field] = data[field]
+                self.hc_terminals[addr] = existing
+                return None
             elif ev_type in ("finished", "lost"):
                 existing["state"] = "finished"
                 existing["status"] = None
-                existing.update(data)
+                for field in ("exit_code", "signal", "reason", "finished_ms"):
+                    if field in data:
+                        existing[field] = data[field]
             elif ev_type == "restarted":
                 existing["state"] = "live"
-                existing.update(data)
+                for field in (
+                    "pid",
+                    "cwd",
+                    "argv",
+                    "foreground",
+                    "title",
+                    "status",
+                    "status_ms",
+                    "turn",
+                    "exit_code",
+                    "signal",
+                    "reason",
+                    "finished_ms",
+                ):
+                    if field in data:
+                        existing[field] = data[field]
             else:
-                existing.update(data)
+                log.debug("Ignoring unknown/non-terminal hc event type %r for %s", ev_type, addr)
+                return None
 
             self.hc_terminals[addr] = existing
             return existing
@@ -427,7 +496,6 @@ class BridgeDaemon:
 
         existing = dict(self.hc_terminals.get(addr, {"address": addr, "state": "live", "labels": {}}))
         for field in (
-            "state",
             "status",
             "status_ms",
             "title",
@@ -441,6 +509,8 @@ class BridgeDaemon:
         ):
             if field in params:
                 existing[field] = params[field]
+        if params.get("state") in ("live", "finished"):
+            existing["state"] = params["state"]
         if ev_type in ("finished", "lost"):
             existing["state"] = "finished"
         elif ev_type in ("created", "restarted"):
@@ -524,7 +594,11 @@ class BridgeDaemon:
         if binding is None:
             labels = terminal.get("labels") or {}
             pane_id = labels.get("tui.pane")
-            if pane_id and (pane_id in self.panes or not self.panes):
+            if (
+                pane_id
+                and labels.get("tui.attached") != "0"
+                and (pane_id in self.panes or not self.panes)
+            ):
                 pane = self.panes.get(pane_id, {})
                 binding = self.store.bind(
                     pane_id=pane_id,

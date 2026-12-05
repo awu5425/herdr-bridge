@@ -5,7 +5,7 @@
 - **项目名称**：`herdr-bridge`（CLI 命令：`hb` / `herdr-bridge`）
 - **仓库地址**：`https://github.com/awu5425/herdr-bridge`（主分支 `main`）
 - **当前版本**：`0.1.0`（见 `pyproject.toml`）
-- **当前状态 / 更新时间**：`v0.1.0` 核心实现、实机联调修复与开源脱敏准备已完成 · `2026-11-15`
+- **当前状态 / 更新时间**：`v0.1.0` 已修复 `hc` `turn`/未知事件覆写 `Terminal.state` 导致 Agent 面板会话消失的问题 · `2026-12-03`
 
 ---
 
@@ -31,16 +31,16 @@ ruff check src tests
 ### 最近验证结果
 
 - **静态检查**：`ruff check src tests` → **All checks passed! (exit 0)**
-- **离线单测（Mock Herdr Socket & Mock `hc` 事件流）**：`pytest -v` → **11 passed in 0.08s (exit 0)**
+- **离线单测（Mock Herdr Socket & Mock `hc` 事件流）**：`pytest -v` → **13 passed in 0.15s (exit 0)**
   - `tests/test_cli.py`（`hc ls --json` 字符串 `status` 与 `hc get` 字典 `status` 兼容）
   - `tests/test_mapper.py`（名称清洗、CJK/长度截断、`tui.*` 标签、OSC 7501 状态映射、`antigravity`/`agy` 回退 `hc` 生命周期上报）
-  - `tests/test_state.py`（原子写入、`flock`、`seq` 递增、`pane_moved` 迁移）
+  - `tests/test_state.py`（原子写入、`flock`、毫秒级单调递增 `seq`、`pane_moved` 迁移）
   - `tests/test_pane_entry.py`（递归防护、`ctrl+\` 脱离 vs `exit` 关闭行为）
-  - `tests/test_daemon.py`（双向同步、`pane_moved`、`blocked` 通知、`keep`/`kill` 策略、两段式 `pane.report_agent` 认领与 `resume_not_accepted` 恢复）
+  - `tests/test_daemon.py`（双向同步、`pane_moved`、`blocked` 通知、`keep`/`kill` 策略、两段式 `pane.report_agent` 认领与 `resume_not_accepted` 恢复、`turn`/`doc` 事件不覆写 `Terminal.state`、`tab_closed`/`workspace_closed` 清理及 `tui.attached="0"` 防重连）
 - **实时协议与本地健康探针**：
   - `hc connect` 实时 `events.subscribe` 实测确认了 `{"terminal": ..., "type": "created|title|labels|foreground|finished", "data": ...}` 线格式。
-  - `hb doctor` 实测确认：`herdr.sock` (`v0.9.5`)、`hc server`、`daemon` 全部连通。
-  - `hb ls` 与 `herdr pane get` / `herdr agent list` 实测确认：活跃绑定与 `agent="hc"`、`agent_status="working"`、`display_agent` 同步正常。
+  - `hb doctor` 实测确认：`herdr.sock` (`v0.9.5`)、`hc server`、`daemon` 全部连通，活跃绑定清理为当前真实窗格数。
+  - `hb ls` 与 `herdr api snapshot` / `herdr agent list` 实测确认：活跃 Agent 会话正常保留在 `agents` 列表中（`agent="hc"`、`display_agent="antigravity"`、`agent_status="working|idle"`、`tokens.hc_state="live"`）。
   - `HERDR_ENV=0 bash -ic 'which hb && echo bashrc_ok'` 验证 `.bashrc` hook 加载无语法错误。
 - **未在自动覆盖中的范围（需实机人工体感确认）**：
   - `blocked` 审批弹窗在 Herdr 桌面通知 + 手机端双向确认的 UI 视觉体验，以及 `ctrl+\` 脱离后 `hb attach` 重连手感。

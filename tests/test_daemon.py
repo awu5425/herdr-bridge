@@ -217,3 +217,151 @@ async def test_daemon_claims_pane_before_sending_resume_argv(tmp_path: Path) -> 
     )
     assert herdr.reported_agents[-1]["state"] == "idle"
     assert herdr.reported_agents[-1]["resume_argv"] == ["hb", "attach", "t11"]
+
+
+@pytest.mark.asyncio
+async def test_daemon_turn_event_does_not_clobber_terminal_live_state(tmp_path: Path) -> None:
+    cfg = BridgeConfig(state_dir=tmp_path)
+    store = BindingStore(cfg.bindings_path)
+    store.bind("w1:p1", "t11", workspace_id="w1", tab_id="w1:t1")
+
+    snap = {
+        "workspaces": [{"workspace_id": "w1", "label": "herdr-bridge"}],
+        "tabs": [{"tab_id": "w1:t1", "workspace_id": "w1", "label": "Tab 1"}],
+        "panes": [{"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1"}],
+    }
+    terminals = [
+        {
+            "address": "t11",
+            "name": "herdr-bridge-p1",
+            "state": "live",
+            "labels": {"tui.pane": "w1:p1", "tui.attached": "1"},
+            "status": {"app": "antigravity", "state": "working"},
+        }
+    ]
+    herdr = FakeAsyncHerdr(snap, enforce_hold_for_resume=True)
+    hc = FakeAsyncHc(terminals)
+    daemon = BridgeDaemon(cfg, herdr_client=herdr, hc_rpc=hc, store=store)
+
+    await daemon.reconcile_all()
+
+    # Agent completes turn: status="done" followed by turn event carrying state="done"
+    await daemon.handle_hc_event(
+        {
+            "type": "event",
+            "params": {
+                "terminal": "t11",
+                "seq": 10,
+                "type": "status",
+                "data": {"app": "antigravity", "state": "done"},
+            },
+        }
+    )
+    await daemon.handle_hc_event(
+        {
+            "type": "event",
+            "params": {
+                "terminal": "t11",
+                "seq": 11,
+                "type": "turn",
+                "data": {"turn": 1, "state": "done", "status_ms": 123456},
+            },
+        }
+    )
+    await daemon.handle_hc_event(
+        {
+            "type": "event",
+            "params": {
+                "terminal": "t11",
+                "seq": 12,
+                "type": "doc",
+                "data": {"state": "bad"},
+            },
+        }
+    )
+
+    assert daemon.hc_terminals["t11"]["state"] == "live"
+    assert daemon.hc_terminals["t11"]["turn"] == 1
+    assert herdr.released == []
+    assert all(m.get("title") != "[hc:herdr-bridge-p1 exited]" for m in herdr.reported_meta)
+    assert store.get_by_pane("w1:p1") is not None
+
+    # Subsequent working status continues syncing normally
+    await daemon.handle_hc_event(
+        {
+            "type": "event",
+            "params": {
+                "terminal": "t11",
+                "seq": 13,
+                "type": "status",
+                "data": {"app": "antigravity", "state": "working"},
+            },
+        }
+    )
+    assert herdr.reported_agents[-1]["state"] == "working"
+
+
+@pytest.mark.asyncio
+async def test_daemon_tab_and_workspace_closed_cleanup_bindings(tmp_path: Path) -> None:
+    cfg = BridgeConfig(state_dir=tmp_path, on_pane_close="keep")
+    store = BindingStore(cfg.bindings_path)
+    store.bind("w1:p1", "t1", workspace_id="w1", tab_id="w1:t1")
+    store.bind("w1:p2", "t2", workspace_id="w1", tab_id="w1:t2")
+    store.bind("w2:p1", "t3", workspace_id="w2", tab_id="w2:t1")
+
+    snap = {
+        "workspaces": [
+            {"workspace_id": "w1", "label": "ws1"},
+            {"workspace_id": "w2", "label": "ws2"},
+        ],
+        "tabs": [
+            {"tab_id": "w1:t1", "workspace_id": "w1", "label": "Tab 1"},
+            {"tab_id": "w1:t2", "workspace_id": "w1", "label": "Tab 2"},
+            {"tab_id": "w2:t1", "workspace_id": "w2", "label": "Tab 1"},
+        ],
+        "panes": [
+            {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1"},
+            {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t2"},
+            {"pane_id": "w2:p1", "workspace_id": "w2", "tab_id": "w2:t1"},
+        ],
+    }
+    terminals = [
+        {"address": "t1", "name": "ws1-p1", "state": "live", "labels": {"tui.pane": "w1:p1", "tui.attached": "1"}},
+        {"address": "t2", "name": "ws1-p2", "state": "live", "labels": {"tui.pane": "w1:p2", "tui.attached": "1"}},
+        {"address": "t3", "name": "ws2-p1", "state": "live", "labels": {"tui.pane": "w2:p1", "tui.attached": "1"}},
+    ]
+    herdr = FakeAsyncHerdr(snap)
+    hc = FakeAsyncHc(terminals)
+    daemon = BridgeDaemon(cfg, herdr_client=herdr, hc_rpc=hc, store=store)
+
+    await daemon.reconcile_all()
+
+    # Closing w1:t2 unbinds w1:p2 and detaches t2
+    await daemon.handle_herdr_event(
+        {"event": "tab_closed", "data": {"type": "tab_closed", "tab_id": "w1:t2", "workspace_id": "w1"}}
+    )
+    assert store.get_by_pane("w1:p2") is None
+    assert ("t2", {"tui.attached": "0"}) in hc.labels_set
+    assert store.get_by_pane("w1:p1") is not None
+
+    # Detached terminal with tui.attached="0" must not be auto-rebound on later hc events
+    await daemon.handle_hc_event(
+        {
+            "type": "event",
+            "params": {
+                "terminal": "t2",
+                "seq": 2,
+                "type": "labels",
+                "data": {"labels": {"tui.pane": "w1:p2", "tui.attached": "0"}},
+            },
+        }
+    )
+    assert store.get_by_pane("w1:p2") is None
+
+    # Closing workspace w1 cleans up remaining w1:p1 without touching w2:p1
+    await daemon.handle_herdr_event(
+        {"event": "workspace_closed", "data": {"type": "workspace_closed", "workspace_id": "w1"}}
+    )
+    assert store.get_by_pane("w1:p1") is None
+    assert ("t1", {"tui.attached": "0"}) in hc.labels_set
+    assert store.get_by_pane("w2:p1") is not None

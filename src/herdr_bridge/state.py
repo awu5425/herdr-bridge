@@ -217,14 +217,15 @@ class BindingStore:
         return removed
 
     def next_seq(self, pane_id: str) -> int:
+        now_ms = int(time.time() * 1000)
         with self._locked(exclusive=True):
             raw = self._read_raw()
             bindings = raw["bindings"]
             item = bindings.get(pane_id)
             if not isinstance(item, dict):
-                return int(time.time() * 1000)
-            seq = int(item.get("last_seq", 0)) + 1
+                return now_ms
+            seq = max(int(item.get("last_seq", 0)) + 1, now_ms)
             item["last_seq"] = seq
-            item["updated_ms"] = int(time.time() * 1000)
+            item["updated_ms"] = now_ms
             self._write_raw(raw)
             return seq

@@ -2,6 +2,29 @@
 
 > 按时间倒序记录每次会话的工作内容、关键决策、验证状态与遗留事项。
 
+## 2026-12-03：修复 Herdr TUI 左下角 Agent 会话面板条目消失问题
+
+### 问题排查
+用户在 Herdr TUI 界面发现左下角 Agent 会话面板不再显示活跃会话与状态图标。经实机核查 `herdr agent list`、`herdr api snapshot`、`hc get --json` 与 `bindings.json` 定位到根因：
+1. **`_merge_hc_event_params()` 将 `turn` 事件的 `data.state` 误覆写为 `Terminal.state`**：`hc` 中 `Terminal.state` 仅表示终端存活态（`live`/`finished`），而 `turn` 事件的 `data.state` 是 Agent 状态（如 `done`）。原代码在 `ev_type in ("title", "labels", "keep", "turn")` 与 `else` 分支直接执行 `existing.update(data)`，将 `hc_terminals[addr]["state"]` 覆写为 `"done"`，导致 `map_hc_terminal_to_herdr()` 误判终端已退出，调用 `pane.release_agent` 把会话从 Agent 面板移除并写入 `[hc:<name> exited]` 标题、解绑 `bindings.json`，后续状态更新也无法恢复。
+2. **解绑重绑后 `seq` 从 1 重新计数**：`BindingStore.next_seq()` 每次新绑定从 `1` 开始，存在低于 Herdr 服务端历史 `seq` 的风险。
+3. **关闭 Tab / Workspace 时缺少级联清理，且未跳过 `tui.attached="0"`**：`tab_closed` 与 `workspace_closed` 未同步清理对应窗格绑定，且按 `tui.pane` 自动回链未检查 `tui.attached != "0"`。
+
+### 完成事项
+- **`src/herdr_bridge/daemon.py`**：
+  - 将 `_merge_hc_event_params()` 改为按事件类型白名单合并字段，禁止未知/非终端事件及 `turn` 事件覆写 `Terminal.state`；对次级 7501 record（非空 `data["id"]`）与纯尺寸 `size` 事件予以忽略，对 `data is None` 回退分支限制仅合法的 `"live"`/`"finished"` 才可更新 `state`。
+  - 在 `handle_herdr_event()` 中为 `tab_closed` 与 `workspace_closed` 增加 `_close_panes_for_scope()` 级联清理。
+  - 在 `reconcile_all()` 与 `_sync_hc_terminal_to_herdr()` 按 `tui.pane` 自动回链时要求 `tui.attached != "0"`。
+- **`src/herdr_bridge/state.py`**：`BindingStore.next_seq()` 改为 `max(last_seq + 1, now_ms)`，保证解绑重绑后单调递增。
+- **回归测试**：在 `tests/test_daemon.py` 新增 `test_daemon_turn_event_does_not_clobber_terminal_live_state` 与 `test_daemon_tab_and_workspace_closed_cleanup_bindings`，并更新 `tests/test_state.py`。
+
+### 验证状态
+- `ruff check src tests`：通过（0 errors）。
+- `pytest -v`：13/13 通过（离线单测 + Mock 双事件流）。
+- 本机实测：重启 `hb daemon` 后，`hb doctor` 显示活跃绑定从 16 收敛为 6（`herdr=True hc=True`）；`herdr agent list` 与 `herdr api snapshot` 恢复列出全部 4 个活跃 Agent 会话（`working`/`idle`、`display_agent="antigravity"`、`tokens.hc_state="live"`）；`hb ls` 与 `hb daemon logs` 正常（仅启动瞬间对历史遗留已关窗格触发清理）。
+
+---
+
 ## 2026-11-15（接管、实机联调修复与开源准备）：修复 `hb ls` 崩溃、Herdr 状态同步与脱敏发布
 
 ### 问题排查（基于真实 `herdr` + `hc` 联调）
