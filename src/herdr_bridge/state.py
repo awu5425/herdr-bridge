@@ -1,231 +1,151 @@
-"""Atomic, process-safe state store for pane <-> hc terminal bindings."""
+"""Indexed, ACID SQLite WAL state store for 1:1 pane <-> hc terminal bindings."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
-import fcntl
-import json
-import os
 from pathlib import Path
+import sqlite3
+import threading
 import time
-from typing import Iterator
+from typing import NamedTuple
+
+_SCHEMA = (
+    "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA busy_timeout=5000;"
+    "CREATE TABLE IF NOT EXISTS bindings ("
+    "pane_id TEXT PRIMARY KEY, hc_address TEXT NOT NULL UNIQUE, "
+    "workspace_id TEXT NOT NULL DEFAULT '', tab_id TEXT NOT NULL DEFAULT '');"
+    "CREATE INDEX IF NOT EXISTS idx_ws ON bindings(workspace_id);"
+    "CREATE INDEX IF NOT EXISTS idx_tab ON bindings(tab_id);"
+)
 
 
-@dataclass(slots=True)
-class Binding:
-    """Persistent mapping between a Herdr pane and an hc terminal."""
+class StateCorruptionError(RuntimeError):
+    """Raised when the binding store file is corrupt instead of silently wiping state."""
+
+
+class Binding(NamedTuple):
+    """Persistent 1:1 mapping between a Herdr pane and an hc terminal."""
 
     pane_id: str
     hc_address: str
     workspace_id: str = ""
     tab_id: str = ""
-    last_seq: int = 0
-    created_ms: int = 0
-    updated_ms: int = 0
+
+
+def _req(name: str, val: str) -> str:
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{name} must be a non-empty string, got {val!r}")
+    return val
 
 
 class BindingStore:
-    """Thread/process-safe JSON persistence for pane <-> hc bindings."""
+    """SQLite WAL B-tree persistence enforcing 1:1 pane <-> hc bindings across processes."""
 
     def __init__(self, path: Path) -> None:
-        self.path = path
-        self.lock_path = path.with_suffix(".lock")
+        self.path, self._lock, self._seq_floor = Path(path), threading.RLock(), 0
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._conn = sqlite3.connect(self.path, timeout=5.0, isolation_level=None, check_same_thread=False)
+            self._conn.executescript(_SCHEMA)
+        except sqlite3.DatabaseError as exc:
+            raise StateCorruptionError(
+                f"Corrupt binding store {self.path}: {exc}. Delete it and run 'hb doctor' (daemon auto-relinks live panes)."
+            ) from exc
 
     @contextmanager
-    def _locked(self, exclusive: bool) -> Iterator[None]:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.lock_path.open("a+") as lock_file:
-            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-            fcntl.flock(lock_file.fileno(), mode)
+    def _tx(self) -> Iterator[None]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
             try:
                 yield
-            finally:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
 
-    def _read_raw(self) -> dict[str, dict]:
-        if not self.path.exists():
-            return {"bindings": {}}
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {"bindings": {}}
-        if not isinstance(data, dict) or not isinstance(data.get("bindings"), dict):
-            return {"bindings": {}}
-        return data
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
 
-    def _write_raw(self, data: dict[str, dict]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-        tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp_path, self.path)
+    def count(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM bindings").fetchone()[0])
+
+    def _q(self, sql: str, params: tuple = ()) -> list[Binding]:
+        with self._lock:
+            return [Binding(*r) for r in self._conn.execute(sql, params).fetchall()]
 
     def all_bindings(self) -> list[Binding]:
-        with self._locked(exclusive=False):
-            raw = self._read_raw()
-            result: list[Binding] = []
-            for pane_id, item in raw["bindings"].items():
-                if not isinstance(item, dict) or "hc_address" not in item:
-                    continue
-                result.append(
-                    Binding(
-                        pane_id=pane_id,
-                        hc_address=str(item["hc_address"]),
-                        workspace_id=str(item.get("workspace_id", "")),
-                        tab_id=str(item.get("tab_id", "")),
-                        last_seq=int(item.get("last_seq", 0)),
-                        created_ms=int(item.get("created_ms", 0)),
-                        updated_ms=int(item.get("updated_ms", 0)),
-                    )
-                )
-            return result
+        return self._q("SELECT * FROM bindings ORDER BY pane_id")
+
+    def by_workspace(self, workspace_id: str) -> list[Binding]:
+        return self._q("SELECT * FROM bindings WHERE workspace_id = ?", (workspace_id,))
+
+    def by_tab(self, tab_id: str) -> list[Binding]:
+        return self._q("SELECT * FROM bindings WHERE tab_id = ?", (tab_id,))
 
     def get_by_pane(self, pane_id: str) -> Binding | None:
-        with self._locked(exclusive=False):
-            raw = self._read_raw()
-            item = raw["bindings"].get(pane_id)
-            if not isinstance(item, dict) or "hc_address" not in item:
-                return None
-            return Binding(
-                pane_id=pane_id,
-                hc_address=str(item["hc_address"]),
-                workspace_id=str(item.get("workspace_id", "")),
-                tab_id=str(item.get("tab_id", "")),
-                last_seq=int(item.get("last_seq", 0)),
-                created_ms=int(item.get("created_ms", 0)),
-                updated_ms=int(item.get("updated_ms", 0)),
-            )
+        rows = self._q("SELECT * FROM bindings WHERE pane_id = ?", (_req("pane_id", pane_id),))
+        return rows[0] if rows else None
 
     def get_by_hc(self, hc_address: str) -> Binding | None:
-        for binding in self.all_bindings():
-            if binding.hc_address == hc_address:
-                return binding
-        return None
+        rows = self._q("SELECT * FROM bindings WHERE hc_address = ?", (_req("hc_address", hc_address),))
+        return rows[0] if rows else None
 
-    def bind(
-        self,
-        pane_id: str,
-        hc_address: str,
-        workspace_id: str = "",
-        tab_id: str = "",
-    ) -> Binding:
-        now = int(time.time() * 1000)
-        with self._locked(exclusive=True):
-            raw = self._read_raw()
-            bindings = raw["bindings"]
-            # Ensure 1:1 invariant by removing stale pane entries pointing to same hc_address
-            stale_panes = [
-                pid
-                for pid, item in bindings.items()
-                if pid != pane_id and isinstance(item, dict) and item.get("hc_address") == hc_address
-            ]
-            for pid in stale_panes:
-                del bindings[pid]
+    def bind(self, pane_id: str, hc_address: str, workspace_id: str = "", tab_id: str = "") -> Binding:
+        row = (_req("pane_id", pane_id), _req("hc_address", hc_address), workspace_id, tab_id)
+        return self._q("INSERT OR REPLACE INTO bindings VALUES (?,?,?,?) RETURNING *", row)[0]
 
-            existing = bindings.get(pane_id) if isinstance(bindings.get(pane_id), dict) else None
-            created_ms = int(existing.get("created_ms", now)) if existing else now
-            last_seq = int(existing.get("last_seq", 0)) if existing else 0
-            binding = Binding(
-                pane_id=pane_id,
-                hc_address=hc_address,
-                workspace_id=workspace_id,
-                tab_id=tab_id,
-                last_seq=last_seq,
-                created_ms=created_ms,
-                updated_ms=now,
-            )
-            entry = asdict(binding)
-            entry.pop("pane_id", None)
-            bindings[pane_id] = entry
-            self._write_raw(raw)
-            return binding
+    def bind_many(self, rows: Iterable[tuple[str, str, str, str]]) -> int:
+        items = [(_req("pane_id", p), _req("hc_address", a), w, t) for p, a, w, t in rows]
+        if not items:
+            return 0
+        with self._tx():
+            before = self._conn.total_changes
+            self._conn.executemany("INSERT OR IGNORE INTO bindings VALUES (?,?,?,?)", items)
+            return self._conn.total_changes - before
 
-    def migrate_pane(
-        self,
-        old_pane_id: str,
-        new_pane_id: str,
-        workspace_id: str = "",
-        tab_id: str = "",
-    ) -> Binding | None:
-        now = int(time.time() * 1000)
-        with self._locked(exclusive=True):
-            raw = self._read_raw()
-            bindings = raw["bindings"]
-            item = bindings.pop(old_pane_id, None)
-            if not isinstance(item, dict) or "hc_address" not in item:
+    def migrate_pane(self, old_pane_id: str, new_pane_id: str, workspace_id: str = "", tab_id: str = "") -> Binding | None:
+        _req("old_pane_id", old_pane_id)
+        _req("new_pane_id", new_pane_id)
+        with self._tx():
+            if not (old := self._conn.execute("SELECT * FROM bindings WHERE pane_id = ?", (old_pane_id,)).fetchone()):
                 return None
-            binding = Binding(
-                pane_id=new_pane_id,
-                hc_address=str(item["hc_address"]),
-                workspace_id=workspace_id or str(item.get("workspace_id", "")),
-                tab_id=tab_id or str(item.get("tab_id", "")),
-                last_seq=int(item.get("last_seq", 0)),
-                created_ms=int(item.get("created_ms", now)),
-                updated_ms=now,
-            )
-            entry = asdict(binding)
-            entry.pop("pane_id", None)
-            bindings[new_pane_id] = entry
-            self._write_raw(raw)
-            return binding
+            if old_pane_id != new_pane_id:
+                self._conn.execute("DELETE FROM bindings WHERE pane_id = ?", (new_pane_id,))
+            r = self._conn.execute(
+                "UPDATE bindings SET pane_id=?, workspace_id=?, tab_id=? WHERE pane_id=? RETURNING *",
+                (new_pane_id, workspace_id or old[2], tab_id or old[3], old_pane_id),
+            ).fetchone()
+            return Binding(*r) if r else None
 
     def unbind_pane(self, pane_id: str) -> Binding | None:
-        with self._locked(exclusive=True):
-            raw = self._read_raw()
-            bindings = raw["bindings"]
-            item = bindings.pop(pane_id, None)
-            if item is None:
-                return None
-            self._write_raw(raw)
-            if not isinstance(item, dict) or "hc_address" not in item:
-                return None
-            return Binding(
-                pane_id=pane_id,
-                hc_address=str(item["hc_address"]),
-                workspace_id=str(item.get("workspace_id", "")),
-                tab_id=str(item.get("tab_id", "")),
-                last_seq=int(item.get("last_seq", 0)),
-                created_ms=int(item.get("created_ms", 0)),
-                updated_ms=int(item.get("updated_ms", 0)),
-            )
+        rows = self._q("DELETE FROM bindings WHERE pane_id = ? RETURNING *", (_req("pane_id", pane_id),))
+        return rows[0] if rows else None
 
-    def unbind_hc(self, hc_address: str) -> list[Binding]:
+    def unbind_panes(self, pane_ids: Iterable[str]) -> list[Binding]:
+        ids = [pid for pid in pane_ids if pid]
+        if not ids:
+            return []
         removed: list[Binding] = []
-        with self._locked(exclusive=True):
-            raw = self._read_raw()
-            bindings = raw["bindings"]
-            to_del = [
-                pid
-                for pid, item in bindings.items()
-                if isinstance(item, dict) and item.get("hc_address") == hc_address
-            ]
-            for pid in to_del:
-                item = bindings.pop(pid)
-                removed.append(
-                    Binding(
-                        pane_id=pid,
-                        hc_address=str(item["hc_address"]),
-                        workspace_id=str(item.get("workspace_id", "")),
-                        tab_id=str(item.get("tab_id", "")),
-                        last_seq=int(item.get("last_seq", 0)),
-                        created_ms=int(item.get("created_ms", 0)),
-                        updated_ms=int(item.get("updated_ms", 0)),
-                    )
-                )
-            if to_del:
-                self._write_raw(raw)
+        with self._tx():
+            for i in range(0, len(ids), 500):
+                chunk = ids[i : i + 500]
+                removed.extend(Binding(*r) for r in self._conn.execute(
+                    f"DELETE FROM bindings WHERE pane_id IN ({','.join('?' * len(chunk))}) RETURNING *", chunk
+                ).fetchall())
         return removed
 
-    def next_seq(self, pane_id: str) -> int:
-        now_ms = int(time.time() * 1000)
-        with self._locked(exclusive=True):
-            raw = self._read_raw()
-            bindings = raw["bindings"]
-            item = bindings.get(pane_id)
-            if not isinstance(item, dict):
-                return now_ms
-            seq = max(int(item.get("last_seq", 0)) + 1, now_ms)
-            item["last_seq"] = seq
-            item["updated_ms"] = now_ms
-            self._write_raw(raw)
-            return seq
+    def unbind_hc(self, hc_address: str) -> list[Binding]:
+        return self._q("DELETE FROM bindings WHERE hc_address = ? RETURNING *", (_req("hc_address", hc_address),))
+
+    def next_seq(self, pane_id: str, count: int = 1) -> int:
+        """Hybrid logical clock (time_ns + monotonic floor) fitting uint64 with zero disk I/O."""
+        _req("pane_id", pane_id)
+        if count < 1:
+            raise ValueError(f"count must be >= 1, got {count!r}")
+        with self._lock:
+            first = max(self._seq_floor + 1, time.time_ns())
+            self._seq_floor = first + count - 1
+            return first

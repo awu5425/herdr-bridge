@@ -2,6 +2,32 @@
 
 > 按时间倒序记录每次会话的工作内容、关键决策、验证状态与遗留事项。
 
+## 2026-12-07（分支 `refactor/hardening-10x`）：百倍性能算法重构、并发静默漏洞清零与 3AM 可观测性升级
+
+### 关键发现与根因
+对全仓 2,356 行源码进行算法剖析、并发/抖动压测与 Principal Engineer 级评审，定位并根治了以下核心隐患：
+1. **O(N²) 全量 JSON 读写瓶颈**：原 `BindingStore` 每次 `get_by_hc`/`bind`/`next_seq`/`unbind` 均加 `flock` 全量读/解析/写/原子替换 `bindings.json`，N=200 窗格对账 + 1000 次事件耗时 6.33 秒；`build_hc_name()` 仅试探 `-2..-99` 且超过 99 次冲突后静默返回重复名。
+2. **高危静默失败与并发竞态**：
+   - `hc_client.py` 开启 `stderr=PIPE` 却永不读取，长期运行超 64KB 会引发 `hc connect` 管道死锁；且 `AsyncHcRpc.call()` 对应用错误与非幂等 `terminal.kill` 也杀进程重试；`HcCli._run_json()` 无超时且非 JSON 输出未包装为 `HcError`；`asyncio` 默认 64KB 缓冲会在大快照上触发 `LimitOverrunError`。
+   - `daemon.py` 双事件流无单窗格锁，`pane_closed` 与在途 `hc` 同步竞态会导致幽灵状态；`_last_hc_state` 在 RPC 成功前就被修改，网络抖动会永久吞掉 `blocked` 通知；`ensure_daemon_running` 泄露日志文件 FD 且对秒退子进程静默返回死 PID；无进程级独占锁允许双 daemon 并跑；`self.panes` 为空时误回链僵尸终端。
+   - `state.py` 在文件损坏时静默返回空字典并覆盖丢失绑定；`config.py` 静默忽略拼写错误键与非法枚举，`hc_keep = "false"` 被 `bool()` 误判为 `True`。
+
+### 完成事项
+- **`state.py`**：改为纯标准库 `sqlite3` WAL B-tree 索引表（`bindings.db`：`pane_id PK`、`hc_address UNIQUE`、`idx_ws`、`idx_tab`），批量 `bind_many`/`unbind_panes` 单事务；`next_seq()` 改为零磁盘 I/O 的 `time_ns` 混合逻辑时钟（已对照 `herdr api schema --json` 核实 `seq` 为 `uint64`）；文件损坏抛 `StateCorruptionError`。
+- **`mapper.py`**：`build_hc_name()` 改用指数探查 + 二分查找（O(log K) 且永不碰撞）；新增轻量元组 `digest_key()` 替代 `json.dumps(asdict(...))`；缺 `address` 或非法 `error_as` 立即抛 `ValueError`。
+- **`config.py`**：新增 `ConfigError`，拒绝未知 TOML 键、非布尔值、非法枚举及非法 `name_template` 占位符。
+- **`herdr_client.py` / `hc_client.py`**：同步 `HerdrClient` 收口为 `AsyncHerdrClient` 门面去重；全链路帧上限提至 4 MiB；`hc connect` 增加后台 `stderr` 排空任务；`HcError` 区分 `retryable` 并禁止非幂等 RPC 自动重试；`HcCli` 增加默认 10s 超时与 JSON 异常包装。
+- **`daemon.py` / `pane_entry.py` / `cli.py`**：删除推测性 flat-delta 死分支；四份独立字典收口为单窗格 `_PaneSync`（带锁与退出 GC）；`run()` 加 `daemon.lock` 独占锁；仅在所有 RPC 成功后提交本地状态；结构化 `op=... pane=... hc=... err=...` 日志与 `daemon-status.json`（含 `last_error` 与重连计数）；`cli.py` 安全 `shlex.quote` hook、标记损坏保护与顶层友好报错。
+- **`tests/test_hardening.py`**：新增 12 项事故拦截与真实 Socket/子进程管道压测用例（含并发竞态、抖动不丢告警、256KiB 大包、200KiB stderr 不死锁、8 线程并发 + 时钟回拨、500 次 CJK 冲突、Fail-Fast 校验等）。
+
+### 验证状态
+- **静态检查**：`ruff check src tests` → 通过（0 errors）。
+- **离线单测 + 压测**：`pytest -v` → **25/25 通过（0.90s）**。
+- **微基准实测（N=200，无缓存）**：`reconcile_all` **328x**（1474.5ms → 4.49ms）、1000 条 `hc` 事件 **169x**（4616.4ms → 27.33ms）、`workspace_closed` **94x**（243.6ms → 2.58ms），端到端合计 **184x**（6334.5ms → 34.40ms）。
+- **未在本次会话实测**：本机在线 `hb daemon` 重启后的实机 TUI + 手机端交互（按约定未改动用户运行中的旧 Herdr 窗格进程）。
+
+---
+
 ## 2026-12-03：修复 Herdr TUI 左下角 Agent 会话面板条目消失问题
 
 ### 问题排查

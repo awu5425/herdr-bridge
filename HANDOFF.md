@@ -3,9 +3,9 @@
 ## 基本信息
 
 - **项目名称**：`herdr-bridge`（CLI 命令：`hb` / `herdr-bridge`）
-- **仓库地址**：`https://github.com/awu5425/herdr-bridge`（主分支 `main`）
+- **仓库地址**：`https://github.com/awu5425/herdr-bridge`（主分支 `main`，当前加固重构分支 `refactor/hardening-10x`）
 - **当前版本**：`0.1.0`（见 `pyproject.toml`）
-- **当前状态 / 更新时间**：`v0.1.0` 已修复 `hc` `turn`/未知事件覆写 `Terminal.state` 导致 Agent 面板会话消失的问题 · `2026-12-03`
+- **当前状态 / 更新时间**：在 `refactor/hardening-10x` 分支完成数据结构/算法百倍提速重构（SQLite WAL B-tree + 批量事务 + HLC 单调时钟 + 指数二分命名防撞 + 元组结构摘要）、并发竞争与静默失败根治、零文档 Fail-Fast 校验与 3AM 结构化可观测性升级 · `2026-12-07`
 
 ---
 
@@ -15,7 +15,11 @@
 2. **PTY 托管路线**：采用“全自动透明内胆托管”（guarded shell hook 触发 `hb pane-entry` → `hc run --bg --keep` + `hc attach`），而非抓屏/模拟输入（`hc` 无外部 PTY 接管 RPC，抓屏无法保真 TUI 与 OSC 7501）。
 3. **窗格关闭策略**：`on_pane_close = "keep"`（默认以 Herdr 工作台为主，关闭窗格仅断开连接并置 `tui.attached=0`，保留后台 `hc` 终端）。
 4. **`ctrl+\` 脱离行为**：按 `ctrl+\` 从 `hc attach` 脱离后退回外层本地 shell（返回码 `10`），提示 `hb attach <addr>` 可随时重连；在内层正常 `exit` 时同步关闭 Herdr 窗格（返回码 `0`）。
-5. **运行时选型**：Python 3.12 + 纯标准库 `asyncio`（零第三方运行时依赖，纯事件驱动无轮询）。
+5. **运行时与存储选型**：Python 3.12 + 纯标准库（`asyncio` + `sqlite3` WAL B-tree，零第三方运行时依赖，纯事件驱动无轮询）。
+6. **状态与并发保障**：
+   - `BindingStore` 改用 SQLite WAL（`pane_id PRIMARY KEY`、`hc_address UNIQUE`、`idx_ws`、`idx_tab`），数据库损坏直接抛 `StateCorruptionError` 而非静默清空；`next_seq()` 使用无盘 I/O 的 `time_ns` 混合逻辑时钟（HLC），抗系统时钟回拨。
+   - `BridgeDaemon` 使用单窗格 `_PaneSync`（合并 `lock`/`agent`/`hc_state`/`digest`）消除 `pane_closed` 与在途 `hc` 同步竞态与内存泄漏；`run()` 持有独占 `daemon.lock` 禁止双实例；仅在所有 RPC（含 `notify`）成功后提交本地状态，防止网络抖动吞掉 P0 `blocked` 告警。
+   - `hc_client` 为 `hc connect` 启用后台 `stderr` 排空任务防 64KB 管道死锁、4 MiB 帧上限防 `LimitOverrunError`，并区分可重试传输错误与不可重试应用/非幂等错误（如 `terminal.kill`）。
 
 ---
 
@@ -28,22 +32,25 @@ uv run --with pytest --with pytest-asyncio --python .venv/bin/python pytest -v
 ruff check src tests
 ```
 
-### 最近验证结果
+### 最近验证结果（`refactor/hardening-10x` 分支）
 
 - **静态检查**：`ruff check src tests` → **All checks passed! (exit 0)**
-- **离线单测（Mock Herdr Socket & Mock `hc` 事件流）**：`pytest -v` → **13 passed in 0.15s (exit 0)**
-  - `tests/test_cli.py`（`hc ls --json` 字符串 `status` 与 `hc get` 字典 `status` 兼容）
-  - `tests/test_mapper.py`（名称清洗、CJK/长度截断、`tui.*` 标签、OSC 7501 状态映射、`antigravity`/`agy` 回退 `hc` 生命周期上报）
-  - `tests/test_state.py`（原子写入、`flock`、毫秒级单调递增 `seq`、`pane_moved` 迁移）
+- **离线单测 + 并发/抖动/事故拦截测试（真实 Unix Socket & 真实子进程管道压测）**：`pytest -v` → **25 passed in 0.90s (exit 0)**
+  - `tests/test_cli.py`（`hc ls --json` 字符串/字典 `status` 兼容）
+  - `tests/test_mapper.py`（名称清洗、CJK/长度截断、`tui.*` 标签、OSC 7501 状态映射、`antigravity`/`agy` 回退 `hc`）
+  - `tests/test_state.py`（SQLite WAL 1:1 约束、单调 `seq`、`pane_moved` 迁移）
   - `tests/test_pane_entry.py`（递归防护、`ctrl+\` 脱离 vs `exit` 关闭行为）
-  - `tests/test_daemon.py`（双向同步、`pane_moved`、`blocked` 通知、`keep`/`kill` 策略、两段式 `pane.report_agent` 认领与 `resume_not_accepted` 恢复、`turn`/`doc` 事件不覆写 `Terminal.state`、`tab_closed`/`workspace_closed` 清理及 `tui.attached="0"` 防重连）
-- **实时协议与本地健康探针**：
-  - `hc connect` 实时 `events.subscribe` 实测确认了 `{"terminal": ..., "type": "created|title|labels|foreground|finished", "data": ...}` 线格式。
-  - `hb doctor` 实测确认：`herdr.sock` (`v0.9.5`)、`hc server`、`daemon` 全部连通，活跃绑定清理为当前真实窗格数。
-  - `hb ls` 与 `herdr api snapshot` / `herdr agent list` 实测确认：活跃 Agent 会话正常保留在 `agents` 列表中（`agent="hc"`、`display_agent="antigravity"`、`agent_status="working|idle"`、`tokens.hc_state="live"`）。
-  - `HERDR_ENV=0 bash -ic 'which hb && echo bashrc_ok'` 验证 `.bashrc` hook 加载无语法错误。
-- **未在自动覆盖中的范围（需实机人工体感确认）**：
-  - `blocked` 审批弹窗在 Herdr 桌面通知 + 手机端双向确认的 UI 视觉体验，以及 `ctrl+\` 脱离后 `hb attach` 重连手感。
+  - `tests/test_daemon.py`（双向同步、`pane_moved`、`blocked` 通知、`keep`/`kill` 策略、两段式 `pane.report_agent` 认领与 `resume_not_accepted` 恢复、`turn`/`doc` 不覆写 `Terminal.state`、`tab_closed`/`workspace_closed` 清理）
+  - `tests/test_hardening.py`（12 项事故拦截用例：`pane_closed` 与在途 `hc` 同步竞态与 `_pane_sync` 回收、瞬时 `notify` 失败不吞告警、真实 Unix Socket 256KiB 大包/畸形 JSON/超时、200KiB `stderr` 不死锁与 `terminal.kill` 不盲目重试、次级 7501 隔离、8 线程并发写入 + 时钟回拨、损坏 DB 显式报错、500 次 CJK/Emoji 名称冲突零碰撞、空窗格不回链僵尸终端、配置拼写/布尔字符串/模板错用 Fail-Fast、`pane_entry` 故障不锁死 shell、双 daemon 独占锁拦截）
+- **算法/数据结构微基准对比（N=200，无缓存、纯内存 mock RPC）**：
+  - `reconcile_all`：`1,474.5 ms` → `4.49 ms`（**328x**）
+  - `hc_event_burst`（1000 条状态事件）：`4,616.4 ms` → `27.33 ms`（**169x**）
+  - `workspace_closed`（200 窗格）：`243.6 ms` → `2.58 ms`（**94x**）
+  - 端到端守护进程三项合计：`6,334.5 ms` → `34.40 ms`（**184x**）
+  - `build_hc_name`（200 次冲突）：原实现碰撞丢弃仅 100/200 唯一 → 现 O(log K) 指数二分实现 200/200（及 500/500）唯一
+- **协议 Schema 核验（只读）**：已对照本机 `herdr api schema --json` 与 `hc schema` 核实 `seq` 为 `uint64` 及 `events.subscribe` 事件类型与参数。
+- **未在本次分支改动后重测的本机实测项（因协作约定禁止改动用户已运行的旧 Herdr 窗格进程）**：
+  - 合并分支并重启本机运行态 `hb daemon` 后的实机 `hb doctor` / `hb ls` / `blocked` 桌面与手机端双向弹窗体感验收。
 
 ---
 
@@ -55,22 +62,20 @@ ruff check src tests
 - `AGENTS.md`：本项目协作与测试约定
 - `HANDOFF.md`：本交接文档
 - `docs/PROGRESS.md`：按时间倒序记录会话进展与决策
-- `src/herdr_bridge/`
-  - `config.py`：加载 `~/.config/herdr-bridge/config.toml` 与默认配置
-  - `state.py`：`bindings.json` 进程安全持久化（`fcntl.flock` + 原子替换）
-  - `mapper.py`：Herdr 拓扑与 `hc` 名称/标签/OSC 7501 状态映射
-  - `herdr_client.py`：`herdr.sock` 同步/异步 Unix Socket 客户端
-  - `hc_client.py`：`hc` CLI 封装与 `hc connect` JSON-RPC 2.0 异步客户端/事件流
-  - `daemon.py`：双事件流（Herdr + `hc`）后台同步守护进程
-  - `pane_entry.py`：窗格自动托管入口与防递归/脱离处理
-  - `cli.py`：`hb` 命令行（`install-hook`、`doctor`、`ls`、`attach`、`run`、`daemon` 等）
-- `tests/`：`test_cli.py`、`test_mapper.py`、`test_state.py`、`test_pane_entry.py`、`test_daemon.py`
+- `src/herdr_bridge/`（纯标准库，当前共 1,667 行，较基线 2,356 行删减 1,776 行旧代码 / 净减 689 行）
+  - `config.py`：严格校验 `config.toml`（未知键、错误类型、非法模板立即抛 `ConfigError`）
+  - `state.py`：SQLite WAL B-tree 持久化（`bindings.db`）与 HLC 单调 `next_seq`
+  - `mapper.py`：Herdr 拓扑与 `hc` 名称（指数二分防撞）/标签/OSC 7501 状态映射及轻量元组摘要
+  - `herdr_client.py`：`herdr.sock` 异步客户端（4 MiB 帧限、严格 JSON/超时包装）及同步门面
+  - `hc_client.py`：`hc` CLI（带超时）与 `hc connect` JSON-RPC 2.0 异步客户端/事件流（后台 `stderr` 排空、错误可重试分类）
+  - `daemon.py`：双事件流守护进程（单窗格 `_PaneSync` 锁、独占进程锁、批量对账、3AM 结构化日志与状态诊断）
+  - `pane_entry.py`：窗格自动托管入口与防递归/全路径回退保护
+  - `cli.py`：`hb` 命令行（安全 `shlex.quote` hook、标记校验、3AM `doctor`、顶层友好报错）
+- `tests/`：`test_cli.py`、`test_mapper.py`、`test_state.py`、`test_pane_entry.py`、`test_daemon.py`、`test_hardening.py`
 
 ---
 
 ## 待办与下一步
 
-1. **端到端实机验收**：在 Herdr 中新建测试工作区/分屏，进一步验证 `blocked` 通知联动与 `ctrl+\` 脱离重连体验。
-2. **可选优化（按实测反馈决定）**：
-   - 如需在 `hc` 侧区分多机器前缀或自定义命名模板，可调整 `~/.config/herdr-bridge/config.toml`。
-   - 如需开机自启 daemon，可补充 `systemd --user` service 文件（当前由 `hb pane-entry` / `hb daemon start` 按需拉起）。
+1. **审阅并合并 `refactor/hardening-10x` 到 `main`**（注意：新存储文件名为 `bindings.db`，重启 `hb daemon` 后 `reconcile_all` 会通过 `hc` 的 `tui.pane` 标签自动回链全部活跃窗格）。
+2. **端到端实机验收**：重启 daemon 后运行 `hb doctor` / `hb ls`，并在 Herdr 中新建测试工作区/分屏验证 `blocked` 通知联动与 `ctrl+\` 脱离重连体验。
