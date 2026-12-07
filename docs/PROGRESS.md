@@ -2,6 +2,23 @@
 
 > 按时间倒序记录每次会话的工作内容、关键决策、验证状态与遗留事项。
 
+## 2026-12-07（`main`）：修复退出 `agy`/`antigravity` 后 shell prompt 覆写屏幕中上部问题
+
+### 问题排查
+- 对比实机 `hc read t7`/`t8` 与 `herdr pane read wD:p1`/`wE:p1` 行分布，确认 `agy`（及 `agy-*` 封装）以主屏内联模式运行，退出后未将光标移至渲染内容底部（`t7` 停在第 6/20 行、`t8` 在 `hc` 停在第 5/52 行而在 `herdr` 停在第 13/52 行），导致 `bash` 紧接着把 `PS1` 直接写屏覆写在 `agy` 对话文本中上部。
+
+### 完成事项
+- **`src/herdr_bridge/cli.py`**：在 `_hook_snippet()` 中新增 `_cursor_fix_snippet(shell)`（同时支持 `bash` `DEBUG` trap + `PROMPT_COMMAND` 与 `zsh` `preexec`/`precmd`），仅在交互式 Herdr/`hc` 会话中检测到刚执行的命令为 `agy`/`agy-*`/`antigravity`/`antigravity-*` 时，在打印下一条 `PS1` 前输出 `\033[r\033[999;1H\n\033[?25h\033[0m`（复位滚动区、光标归底并新起一行、恢复光标可见与文本属性），保留原 `$?`、不覆盖已有 `DEBUG` trap、重复 `source` 幂等。
+- **`tests/test_cli.py`**：新增 `test_hook_snippet_bash_syntax_and_post_agy_cursor_reset`，在真实 Linux PTY + 交互式 `bash -i` 中验证 `agy-panya`（含环境变量前缀与连续执行）触发复位且保留退出码 `7`，普通命令不触发。
+
+### 验证状态
+- `ruff check src tests`：通过（0 errors）。
+- `pytest -v`：26/26 通过（含真实 PTY 交互式 `bash -i` 验证）。
+- `hb hook-init bash | bash -n`：语法通过。
+- 未实测项：用户在真实 Herdr 窗格内 `source ~/.bashrc`（或新开分屏）后执行 `agy-*` 并退出的真机视觉体感。
+
+---
+
 ## 2026-12-07（分支 `refactor/hardening-10x`）：百倍性能算法重构、并发静默漏洞清零与 3AM 可观测性升级
 
 ### 关键发现与根因

@@ -5,7 +5,7 @@
 - **项目名称**：`herdr-bridge`（CLI 命令：`hb` / `herdr-bridge`）
 - **仓库地址**：`https://github.com/awu5425/herdr-bridge`（主分支 `main`，当前加固重构分支 `refactor/hardening-10x`）
 - **当前版本**：`0.1.0`（见 `pyproject.toml`）
-- **当前状态 / 更新时间**：在 `refactor/hardening-10x` 分支完成数据结构/算法百倍提速重构（SQLite WAL B-tree + 批量事务 + HLC 单调时钟 + 指数二分命名防撞 + 元组结构摘要）、并发竞争与静默失败根治、零文档 Fail-Fast 校验与 3AM 结构化可观测性升级 · `2026-12-07`
+- **当前状态 / 更新时间**：`main` 已合并百倍性能与并发加固重构，并新增 `agy`/`antigravity` 退出后 shell hook 自动光标归底保护（防 prompt 覆写屏幕中上部） · `2026-12-07`
 
 ---
 
@@ -32,11 +32,11 @@ uv run --with pytest --with pytest-asyncio --python .venv/bin/python pytest -v
 ruff check src tests
 ```
 
-### 最近验证结果（`refactor/hardening-10x` 分支）
+### 最近验证结果（`main` 分支）
 
 - **静态检查**：`ruff check src tests` → **All checks passed! (exit 0)**
-- **离线单测 + 并发/抖动/事故拦截测试（真实 Unix Socket & 真实子进程管道压测）**：`pytest -v` → **25 passed in 0.90s (exit 0)**
-  - `tests/test_cli.py`（`hc ls --json` 字符串/字典 `status` 兼容）
+- **离线单测 + 并发/抖动/真实 PTY 测试**：`pytest -v` → **26 passed in 1.67s (exit 0)**
+  - `tests/test_cli.py`（`hc ls --json` 字符串/字典 `status` 兼容、`hb hook-init bash` 真实 PTY 交互式 `bash -i` 退出 `agy-panya` 光标复位与 `$?` 保留验证）
   - `tests/test_mapper.py`（名称清洗、CJK/长度截断、`tui.*` 标签、OSC 7501 状态映射、`antigravity`/`agy` 回退 `hc`）
   - `tests/test_state.py`（SQLite WAL 1:1 约束、单调 `seq`、`pane_moved` 迁移）
   - `tests/test_pane_entry.py`（递归防护、`ctrl+\` 脱离 vs `exit` 关闭行为）

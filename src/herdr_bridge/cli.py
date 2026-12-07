@@ -24,7 +24,73 @@ HOOK_START = "# >>> herdr-bridge initialize >>>"
 HOOK_END = "# <<< herdr-bridge initialize <<<"
 
 
-def _hook_snippet(hb_bin: str = "hb") -> str:
+def _cursor_fix_snippet(shell: str) -> str:
+    """Restore cursor to bottom line after agy/antigravity exits so prompts never overwrite mid-screen."""
+    seq = r"\033[r\033[999;1H\n\033[?25h\033[0m"
+    if shell == "zsh":
+        return (
+            'if [[ $- == *i* ]] && { [[ "${HERDR_ENV:-}" == "1" ]] || [[ -n "${HC_TERMINAL_ID:-}" ]]; }; then\n'
+            "  _hb_preexec() {\n"
+            "    local _w\n"
+            "    for _w in ${(z)1}; do\n"
+            '      case "$_w" in *=*) continue ;; esac\n'
+            '      case "${_w:t}" in agy|agy-*|antigravity|antigravity-*) _hb_fix_agy=1 ;; esac\n'
+            "      break\n"
+            "    done\n"
+            "  }\n"
+            "  _hb_precmd() {\n"
+            "    local _rc=$?\n"
+            '    if [[ "${_hb_fix_agy:-0}" == "1" ]]; then\n'
+            "      _hb_fix_agy=0\n"
+            f"      printf '{seq}'\n"
+            "    fi\n"
+            "    return $_rc\n"
+            "  }\n"
+            "  autoload -Uz add-zsh-hook\n"
+            "  add-zsh-hook -d preexec _hb_preexec 2>/dev/null\n"
+            "  add-zsh-hook -d precmd _hb_precmd 2>/dev/null\n"
+            "  add-zsh-hook preexec _hb_preexec\n"
+            "  add-zsh-hook precmd _hb_precmd\n"
+            "fi\n"
+        )
+    return (
+        'if [[ $- == *i* ]] && { [[ "${HERDR_ENV:-}" == "1" ]] || [[ -n "${HC_TERMINAL_ID:-}" ]]; }; then\n'
+        "  _hb_debug_trap() {\n"
+        '    [[ -z "${_hb_in_prompt:-}" ]] || return 0\n'
+        "    local _w\n"
+        "    local -a _words\n"
+        '    read -ra _words <<< "$1"\n'
+        '    for _w in "${_words[@]}"; do\n'
+        '      case "$_w" in *=*) continue ;; esac\n'
+        '      case "${_w##*/}" in agy|agy-*|antigravity|antigravity-*) _hb_fix_agy=1 ;; esac\n'
+        "      break\n"
+        "    done\n"
+        "  }\n"
+        "  _hb_post_cmd() {\n"
+        "    local _rc=$?\n"
+        "    _hb_in_prompt=1\n"
+        '    if [[ "${_hb_fix_agy:-0}" == "1" ]]; then\n'
+        "      _hb_fix_agy=0\n"
+        f"      printf '{seq}'\n"
+        "    fi\n"
+        "    unset _hb_in_prompt\n"
+        "    return $_rc\n"
+        "  }\n"
+        '  if [[ -z "$(trap -p DEBUG)" ]]; then\n'
+        "    trap '_hb_debug_trap \"$BASH_COMMAND\"' DEBUG\n"
+        "  fi\n"
+        '  if [[ "${PROMPT_COMMAND[*]:-}" != *_hb_post_cmd* ]]; then\n'
+        '    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then\n'
+        '      PROMPT_COMMAND=(_hb_post_cmd "${PROMPT_COMMAND[@]}")\n'
+        "    else\n"
+        '      PROMPT_COMMAND="_hb_post_cmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"\n'
+        "    fi\n"
+        "  fi\n"
+        "fi\n"
+    )
+
+
+def _hook_snippet(hb_bin: str = "hb", shell: str = "bash") -> str:
     q = shlex.quote(hb_bin)
     return (
         "# Auto-host interactive Herdr panes inside persistent hc terminals\n"
@@ -32,6 +98,7 @@ def _hook_snippet(hb_bin: str = "hb") -> str:
         '&& [[ -z "${HC_TERMINAL_ID:-}" ]] && [[ "${HERDR_BRIDGE_DISABLE:-}" != "1" ]]; then\n'
         f"  if command -v {q} >/dev/null 2>&1; then\n    {q} pane-entry\n    _hb_rc=$?\n"
         "    if [[ $_hb_rc -eq 0 ]]; then\n      exit 0\n    fi\n    unset _hb_rc\n  fi\nfi\n"
+        + _cursor_fix_snippet(shell)
     )
 
 
@@ -197,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "pane-entry":
             return enter_pane_session(cfg, auto=True)
         if args.cmd == "hook-init":
-            print(_hook_snippet(args.bin), end="")
+            print(_hook_snippet(args.bin, args.shell), end="")
             return 0
         if args.cmd == "install-hook":
             rc, q = _rc_file(args.shell), shlex.quote(args.bin)
