@@ -2,6 +2,28 @@
 
 > 按时间倒序记录每次会话的工作内容、关键决策、验证状态与遗留事项。
 
+## 2026-12-07（`main`）：修复关 Tab 误杀 daemon、外部覆写 `herdr-app` 自愈与启动 `spaces=0` 闪清竞态
+
+### 问题排查
+- 用户关闭临时测试 Tab（`t23`）后发现手机端 Spaces 清空。实查定位三处根因：
+  1. `hb daemon start` 此前直接 `Popen` 在调用方 `hc` 终端进程树下，关闭该 Tab 时 daemon 被连带终止（`daemon: stopped`）；
+  2. 外部客户端（`herdr-app`）曾以旧缓存覆写 `doc("herdr-app")`（`version=6`），而 daemon 未监听 `hc` 的 `doc` 事件进行自愈；
+  3. daemon 启动瞬间若 `watch_hc` 的 `snapshot` 早于 `watch_herdr` 的 `reconcile_all` 到达，会在 `self.panes` 尚为空时短暂写入 `spaces=0`。
+
+### 完成事项
+- **`src/herdr_bridge/daemon.py` / `mapper.py`**：
+  - `ensure_daemon_running()` 在 Linux 存在 `systemd --user` 时优先通过 `systemd-run --user --collect --no-block` 启动独立 transient unit（彻底脱离调用方窗格 cgroup，无 systemd 环境自动回退 `start_new_session=True`），且 `run_daemon_blocking()` 忽略 `SIGHUP`。
+  - 新增 `extract_bridge_spaces()` 与 `handle_hc_event` `doc` 事件监听：若外部客户端覆写 `herdr-app` 导致桥接 Space 丢失，自动重合并恢复（带 1.5s 冷却与幂等比对，不产生 ping-pong）。
+  - `_sync_mobile_spaces()` 增加 `if not self._herdr_connected: return` 门禁，杜绝启动瞬间写入 `spaces=0`。
+- **`tests/test_daemon.py`**：补齐 `snapshot` 先于 `reconcile_all` 不写空 Spaces、外部覆写 `doc` 事件自愈与无漂移零写入回归测试。
+
+### 验证状态
+- `ruff check src tests`：通过（0 errors）。
+- `pytest -v`：27/27 通过。
+- 本机实测：重启 `hb daemon` 确认运行在独立 `systemd --user` unit（`PPID=1409`、`app.slice/run-*.service`），`hb doctor` 为 `herdr=True hc=True bindings=5`，`op=sync_mobile_spaces` 直接同步 5 个工作区且无 `spaces=0` 闪清。
+
+---
+
 ## 2026-12-07（`main`）：自动将主机 Herdr 工作区 / Tab / 分屏同步到手机端 Spaces（`doc.set("herdr-app")`）
 
 ### 问题排查

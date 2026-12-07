@@ -219,6 +219,16 @@ def build_mobile_spaces(
     return spaces
 
 
+def extract_bridge_spaces(existing: Any) -> list[dict[str, Any]]:
+    """Return bridge-managed space entries currently stored in a herdr-app doc."""
+    if not isinstance(existing, dict) or not isinstance(existing.get("spaces"), list):
+        return []
+    return [
+        sp for sp in existing["spaces"]
+        if isinstance(sp, dict) and str(sp.get("id") or "").startswith(_BRIDGE_SPACE_PREFIX)
+    ]
+
+
 def merge_herdr_app_doc(existing: Any, bridge_spaces: list[dict[str, Any]]) -> dict[str, Any]:
     """Merge bridge-managed spaces into herdr-app doc without disturbing native spaces."""
     doc = dict(existing) if isinstance(existing, dict) else {}

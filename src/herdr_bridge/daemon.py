@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import signal
 import subprocess
 import sys
@@ -22,6 +23,7 @@ from .herdr_client import AsyncHerdrClient, HerdrError
 from .mapper import (
     build_hc_labels,
     build_mobile_spaces,
+    extract_bridge_spaces,
     map_hc_terminal_to_herdr,
     merge_herdr_app_doc,
 )
@@ -80,6 +82,34 @@ def read_daemon_pid(cfg: BridgeConfig) -> int | None:
     return pid if is_pid_alive(pid) else None
 
 
+def _spawn_detached_daemon(cfg: BridgeConfig) -> subprocess.Popen[bytes] | None:
+    """Launch daemon isolated from caller terminal cgroup (via systemd-run when available)."""
+    cmd = [sys.executable, "-m", "herdr_bridge.cli", "daemon", "run"]
+    if shutil.which("systemd-run") and os.environ.get("HERDR_BRIDGE_NO_SYSTEMD") != "1":
+        rt = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        if os.path.isdir(rt):
+            sd_cmd = [
+                "systemd-run", "--user", "--quiet", "--collect", "--no-block",
+                f"--property=StandardOutput=append:{cfg.log_path}",
+                f"--property=StandardError=append:{cfg.log_path}",
+            ]
+            for k in ("HOME", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH"):
+                if v := os.environ.get(k):
+                    sd_cmd.append(f"--setenv={k}={v}")
+            sd_cmd.extend(["--", *cmd])
+            res = subprocess.run(
+                sd_cmd, stdin=subprocess.DEVNULL, capture_output=True,
+                env={**os.environ, "XDG_RUNTIME_DIR": rt}, check=False,
+            )
+            if res.returncode == 0:
+                return None
+    with cfg.log_path.open("a", encoding="utf-8") as log_fh:
+        return subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=log_fh, stderr=log_fh,
+            start_new_session=True, close_fds=True,
+        )
+
+
 def ensure_daemon_running(cfg: BridgeConfig, wait_timeout: float = 2.0) -> int:
     """Start the background daemon if not running; safe under concurrent calls."""
     if (existing := read_daemon_pid(cfg)) is not None:
@@ -90,19 +120,19 @@ def ensure_daemon_running(cfg: BridgeConfig, wait_timeout: float = 2.0) -> int:
         try:
             if (existing := read_daemon_pid(cfg)) is not None:
                 return existing
-            with cfg.log_path.open("a", encoding="utf-8") as log_fh:
-                proc = subprocess.Popen(
-                    [sys.executable, "-m", "herdr_bridge.cli", "daemon", "run"],
-                    stdin=subprocess.DEVNULL, stdout=log_fh, stderr=log_fh, start_new_session=True, close_fds=True,
-                )
+            proc = _spawn_detached_daemon(cfg)
             deadline = time.monotonic() + wait_timeout
-            while time.monotonic() < deadline and proc.poll() is None:
+            while time.monotonic() < deadline and (proc is None or proc.poll() is None):
                 if (pid := read_daemon_pid(cfg)) is not None:
                     return pid
                 time.sleep(0.05)
-            if (rc := proc.poll()) is not None:
+            if proc is not None and (rc := proc.poll()) is not None:
                 raise RuntimeError(f"herdr-bridge daemon exited immediately (rc={rc}); check {cfg.log_path}")
-            return proc.pid
+            if (pid := read_daemon_pid(cfg)) is not None:
+                return pid
+            if proc is not None:
+                return proc.pid
+            raise RuntimeError(f"herdr-bridge daemon did not become ready within {wait_timeout:.1f}s; check {cfg.log_path}")
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
@@ -125,6 +155,8 @@ class BridgeDaemon:
         self._pane_sync: dict[str, _PaneSync] = {}
         self._spaces_lock = asyncio.Lock()
         self._last_spaces_payload: list[dict[str, Any]] | None = None
+        self._last_doc_version: int = 0
+        self._last_doc_heal_ts: float = 0.0
         self._herdr_connected = self._hc_connected = False
         self._herdr_reconnects = self._hc_reconnects = 0
         self._last_error: str | None = None
@@ -211,23 +243,32 @@ class BridgeDaemon:
                  len(self.panes), len(self.hc_terminals), len(active), linked,
                  len(closed) + len(missing_hc), (time.monotonic() - t0) * 1000)
 
-    async def _sync_mobile_spaces(self) -> None:
+    async def _sync_mobile_spaces(self, *, force: bool = False) -> None:
         """Mirror active desktop Herdr workspaces/tabs/panes into hc's herdr-app Spaces doc."""
-        if not self.cfg.sync_mobile_spaces or not hasattr(self.hc, "get_doc"):
+        if not self.cfg.sync_mobile_spaces or not self._herdr_connected or not hasattr(self.hc, "get_doc"):
             return
         async with self._spaces_lock:
             bridge_spaces = build_mobile_spaces(
                 self.workspaces, self.tabs, self.panes, self.hc_terminals, self.store.all_bindings()
             )
-            if bridge_spaces == self._last_spaces_payload:
+            if not force and bridge_spaces == self._last_spaces_payload:
+                return
+            if force and (time.monotonic() - self._last_doc_heal_ts) < 1.5:
                 return
             for attempt in range(2):
                 try:
                     existing, version = await self.hc.get_doc("herdr-app")
+                    if force and extract_bridge_spaces(existing) == bridge_spaces:
+                        self._last_doc_version = version
+                        self._last_spaces_payload = bridge_spaces
+                        return
                     merged = merge_herdr_app_doc(existing, bridge_spaces)
-                    await self.hc.set_doc("herdr-app", merged, version)
+                    new_ver = await self.hc.set_doc("herdr-app", merged, version)
+                    self._last_doc_version = new_ver
                     self._last_spaces_payload = bridge_spaces
-                    log.info("op=sync_mobile_spaces spaces=%d version=%d", len(bridge_spaces), version + 1)
+                    if force:
+                        self._last_doc_heal_ts = time.monotonic()
+                    log.info("op=sync_mobile_spaces spaces=%d version=%d healed=%s", len(bridge_spaces), new_ver, force)
                     return
                 except (OSError, HcError) as exc:
                     if attempt == 0 and isinstance(exc, HcError) and not exc.retryable:
@@ -349,7 +390,13 @@ class BridgeDaemon:
             await self.reconcile_all()
         elif isinstance(params := evt.get("params"), dict):
             ev_type = params.get("type")
-            if ev_type == "removed" and (addr := str(params.get("terminal") or "")):
+            if ev_type == "doc":
+                doc_data = params.get("data") if isinstance(params.get("data"), dict) else {}
+                doc_name = str(doc_data.get("name") or params.get("name") or "")
+                doc_ver = doc_data.get("version")
+                if (not doc_name or doc_name == "herdr-app") and doc_ver != self._last_doc_version:
+                    await self._sync_mobile_spaces(force=True)
+            elif ev_type == "removed" and (addr := str(params.get("terminal") or "")):
                 self.hc_terminals.pop(addr, None)
                 for b in self.store.unbind_hc(addr):
                     ps = self._pane_sync.setdefault(b.pane_id, _PaneSync())
@@ -543,6 +590,8 @@ class BridgeDaemon:
 
 
 def run_daemon_blocking(cfg: BridgeConfig) -> int:
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     daemon = BridgeDaemon(cfg)
 

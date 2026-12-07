@@ -423,6 +423,10 @@ async def test_daemon_syncs_mobile_spaces_and_preserves_native_spaces(tmp_path: 
     hc = DocFakeHc(terminals)
     daemon = BridgeDaemon(cfg, herdr_client=herdr, hc_rpc=hc, store=store)
 
+    # An hc snapshot arriving BEFORE Herdr reconcile_all must NEVER wipe Spaces with spaces=0
+    await daemon.handle_hc_event({"type": "snapshot", "result": {"terminals": terminals}})
+    assert hc.set_calls == 0
+
     # Reconcile retries once on CAS conflict and writes both agent + plain-shell tabs
     await daemon.reconcile_all()
     assert hc.set_calls == 2
@@ -448,3 +452,21 @@ async def test_daemon_syncs_mobile_spaces_and_preserves_native_spaces(tmp_path: 
     assert hc.set_calls == 3
     assert [t["name"] for t in hc.doc_val["spaces"][0]["tabs"]] == ["agy: panya"]
     assert hc.doc_val["spaces"][1]["id"] == "spnative1234"
+
+    # External client (e.g. mobile app) overwrites doc("herdr-app") dropping bridge spaces -> doc event heals it
+    hc.doc_val = {"spaces": [{"id": "spnative9999", "name": "Phone Added", "folder": "~", "tabs": []}]}
+    hc.doc_ver += 1
+    await daemon.handle_hc_event(
+        {"type": "event", "params": {"type": "doc", "data": {"name": "herdr-app", "version": hc.doc_ver}}}
+    )
+    assert hc.set_calls == 4
+    assert hc.doc_val["spaces"][0]["name"] == "herdr-bridge"
+    assert hc.doc_val["spaces"][1]["id"] == "spnative9999"
+
+    # External client doc event that keeps bridge spaces intact must NOT trigger a redundant write
+    hc.doc_ver += 1
+    daemon._last_doc_heal_ts = 0.0
+    await daemon.handle_hc_event(
+        {"type": "event", "params": {"type": "doc", "data": {"name": "herdr-app", "version": hc.doc_ver}}}
+    )
+    assert hc.set_calls == 4
