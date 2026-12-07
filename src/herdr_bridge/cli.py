@@ -86,6 +86,22 @@ def _cursor_fix_snippet(shell: str) -> str:
         '      PROMPT_COMMAND="_hb_post_cmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"\n'
         "    fi\n"
         "  fi\n"
+        '  if [[ -n "${HC_TERMINAL_ID:-}" ]] && [[ -n "${PS1:-}" ]]; then\n'
+        r"""    for _hb_osc in '\[\e]0;|\a\]' '\[\e]2;|\a\]' '\[\033]0;|\a\]' '\[\033]0;|\007\]' '\[\033]2;|\a\]' '\[\033]2;|\007\]'; do""" + "\n"
+        '      _hb_s="${_hb_osc%%|*}"\n'
+        '      _hb_e="${_hb_osc#*|}"\n'
+        '      case "$PS1" in\n'
+        '        *"$_hb_s"*"$_hb_e"*)\n'
+        '          PS1="${PS1%%"$_hb_s"*}${PS1#*"$_hb_e"}"\n'
+        '          if [[ -z "${_hb_title_inited:-}" ]]; then\n'
+        "            _hb_title_inited=1\n"
+        r"            printf '\033]0;%s\007' " + '"${PWD##*/}"\n'
+        "          fi\n"
+        "          ;;\n"
+        "      esac\n"
+        "    done\n"
+        "    unset _hb_osc _hb_s _hb_e\n"
+        "  fi\n"
         "fi\n"
     )
 

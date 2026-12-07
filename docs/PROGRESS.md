@@ -2,6 +2,23 @@
 
 > 按时间倒序记录每次会话的工作内容、关键决策、验证状态与遗留事项。
 
+## 2026-12-07（`main`）：剥离 `hc` 内层 `PS1` 的 OSC 0 覆写，防止退出 `agy` 后手机端标题退回 `user@host`
+
+### 问题排查
+- 实查 `t21` 发现：退出 `agy-3` 后，桌面 Herdr Tab 保留了 `agy: martin [P3] [idle]`，但 Ubuntu 默认 `~/.bashrc` 中 `PS1="\[\e]0;\u@\h: \w\a\]$PS1"` 在每次打印提示符时重新发出 OSC 0，将 `hc` 的 `Terminal.title` 覆盖为 `agentuser@VM-0-4-ubuntu: ~/workspace/herdr-bridge`，导致手机端标题跳变。
+
+### 完成事项
+- **`src/herdr_bridge/cli.py`**：在 `hb hook-init bash` 中检测到处于 `HC_TERMINAL_ID` 内层 shell 时，自动剥离 `PS1` 中内嵌的 `\e]0;`/`\e]2;`/`\033]0;`/`\033]2;` 标题覆写段（仅在首次初始化时输出一次短目录名 `${PWD##*/}` 作为初始标题），使退出 `agy`/`claude` 后 `Terminal.title` 与桌面 Tab 保持一致。
+- **`tests/test_cli.py`**：在真实 PTY 交互式 `bash -i` 用例中注入 Ubuntu 默认 OSC-0 `PS1`，验证退出 `agy-panya` 后不再输出 `\x1b]0;`。
+
+### 验证状态
+- `ruff check src tests`：通过（0 errors）。
+- `pytest -v`：26/26 通过（1.18s）。
+- `hb hook-init bash | bash -n`：语法通过。
+- 未实测项：用户在 Herdr 窗格内 `source ~/.bashrc`（或新开 Tab）退出 `agy` 后的手机端标题保真效果。
+
+---
+
 ## 2026-12-07（`main`）：默认不设静态 `hc --name`，避免遮蔽动态 `Terminal.title`
 
 ### 改动原因

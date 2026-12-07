@@ -86,7 +86,11 @@ def test_hook_snippet_bash_syntax_and_post_agy_cursor_reset(tmp_path: Path) -> N
     fake_agy.chmod(0o755)
 
     rc_file = tmp_path / "bashrc"
-    rc_file.write_text(f"PS1='PROMPT> '\n{snippet}\n{snippet}\n", encoding="utf-8")  # idempotent double-source
+    # Include Ubuntu's default OSC-0 PS1 title prefix to verify it is stripped inside hc terminals.
+    rc_file.write_text(
+        r"PS1='\[\e]0;\u@\h: \w\a\]PROMPT> '" + f"\n{snippet}\n{snippet}\n",
+        encoding="utf-8",
+    )
 
     master_fd, slave_fd = pty.openpty()
     env = {
@@ -134,10 +138,11 @@ def test_hook_snippet_bash_syntax_and_post_agy_cursor_reset(tmp_path: Path) -> N
         assert b"normal_ok" in out_normal
         assert b"\x1b[r\x1b[999;1H" not in out_normal
 
-        # agy-panya: MUST emit cursor-reset sequence AND preserve exit code 7
+        # agy-panya: MUST emit cursor-reset sequence, preserve exit code 7, and NOT overwrite OSC 0 title
         os.write(master_fd, b"agy-panya\n")
         out_agy = _drain(0.8)
         assert b"\x1b[r\x1b[999;1H\r\n\x1b[?25h\x1b[0m" in out_agy
+        assert b"\x1b]0;" not in out_agy
 
         os.write(master_fd, b"echo RC=$?\n")
         out_rc = _drain(0.8)
