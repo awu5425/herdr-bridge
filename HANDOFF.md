@@ -3,9 +3,9 @@
 ## 基本信息
 
 - **项目名称**：`herdr-bridge`（CLI 命令：`hb` / `herdr-bridge`）
-- **仓库地址**：`https://github.com/awu5425/herdr-bridge`（主分支 `main`，当前加固重构分支 `refactor/hardening-10x`）
-- **当前版本**：`0.1.0`（见 `pyproject.toml`）
-- **当前状态 / 更新时间**：`main` 已合并百倍性能与并发加固重构，并新增 `agy`/`antigravity` 退出后 shell hook 自动光标归底保护（防 prompt 覆写屏幕中上部） · `2026-12-07`
+- **仓库地址**：`https://github.com/awu5425/herdr-bridge`（主分支 `main`，Release `v0.2.0`）
+- **当前版本**：`0.2.0`（见 `pyproject.toml` 与 `CHANGELOG.md`）
+- **当前状态 / 更新时间**：`v0.2.0` 已发布到 GitHub（184x 算法/SQLite WAL 提速、并发与静默失败加固、退出 `agy` 光标归底与内层 `PS1` 标题保护、手机端 Spaces 自动同步与 `doc` 事件自愈、`systemd-run --user` daemon 隔离） · `2026-12-07`
 
 ---
 
@@ -62,7 +62,8 @@ ruff check src tests
 
 - `pyproject.toml`：包配置、`hb` / `herdr-bridge` CLI 入口及 `pytest` / `ruff` 配置
 - `LICENSE`：MIT 开源协议
-- `README.md`：项目简介、安装与使用说明
+- `README.md`：项目简介、安装、配置与排障说明
+- `CHANGELOG.md`：版本变更记录（Keep a Changelog）
 - `AGENTS.md`：本项目协作与测试约定
 - `HANDOFF.md`：本交接文档
 - `docs/PROGRESS.md`：按时间倒序记录会话进展与决策
@@ -81,5 +82,5 @@ ruff check src tests
 
 ## 待办与下一步
 
-1. 按需将 `main` 推送至 `origin/main` 并清理本地过渡分支 `refactor/hardening-10x` 及旧版 `~/.local/state/herdr-bridge/bindings.json` / `bindings.lock`。
-2. 持续使用中如遇新的多端边界问题，先通过 `hb doctor`（含 `last_error` 与重连计数）及 `hb daemon logs`（`op=...` 结构化日志）快速定位。
+1. 持续使用中如遇新的多端边界问题，先通过 `hb doctor`（含 `last_error` 与重连计数）及 `hb daemon logs`（`op=...` 结构化日志）快速定位。
+2. 如需静态 `hc` 命名而非跟随动态 `Terminal.title`，可在 `~/.config/herdr-bridge/config.toml` 配置 `name_template = "{ws_slug}-{pane_short}"`。

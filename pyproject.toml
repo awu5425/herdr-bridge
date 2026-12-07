@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "herdr-bridge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Transparent bridge uniting Herdr TUI workspaces/panes with hc (herdr-core) persistent terminals"
 readme = "README.md"
 requires-python = ">=3.12"

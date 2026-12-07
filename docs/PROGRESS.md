@@ -21,6 +21,7 @@
 - `ruff check src tests`：通过（0 errors）。
 - `pytest -v`：27/27 通过。
 - 本机实测：重启 `hb daemon` 确认运行在独立 `systemd --user` unit（`PPID=1409`、`app.slice/run-*.service`），`hb doctor` 为 `herdr=True hc=True bindings=5`，`op=sync_mobile_spaces` 直接同步 5 个工作区且无 `spaces=0` 闪清。
+- 发布落地：升级版本至 `0.2.0`、补充 `README.md` 与 `CHANGELOG.md`、更新 `HANDOFF.md`，打 tag `v0.2.0` 并发布 GitHub Release。
 
 ---
 
