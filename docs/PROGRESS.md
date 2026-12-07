@@ -2,6 +2,25 @@
 
 > 按时间倒序记录每次会话的工作内容、关键决策、验证状态与遗留事项。
 
+## 2026-12-07（`main`）：自动将主机 Herdr 工作区 / Tab / 分屏同步到手机端 Spaces（`doc.set("herdr-app")`）
+
+### 问题排查
+- 手机端 **Inbox** 仅展示含 OSC 7501 状态的 Agent 会话，纯 Linux 命令的普通 `bash` Tab（`status=None`）不进 Inbox；而手机端 **Spaces** 页读取 `hc` 的 `doc.get(name="herdr-app")`，此前仅有一条指向失效终端 `t1` 的默认空 Space（`~`），导致普通 shell 终端在手机端不可见。
+
+### 完成事项
+- **`src/herdr_bridge/config.py`**：新增布尔配置项 `sync_mobile_spaces = true`（默认开启）。
+- **`src/herdr_bridge/hc_client.py`**：为 `AsyncHcRpc` 新增 `get_doc()` / `set_doc()`（并将 `doc.set` 加入 `_NON_RETRYABLE`，由调用方按 CAS 版本号安全重试）。
+- **`src/herdr_bridge/mapper.py`**：新增 `build_mobile_spaces()` 与 `merge_herdr_app_doc()`，用确定性前缀 ID（`spb0d6e0...` / `tbb0d6e0...` / `pb0d6e0...`）镜像全部桌面工作区、Tab（含普通 shell 与 Agent）与分屏，严格保留原生非桥接 Space 与其他顶层键。
+- **`src/herdr_bridge/daemon.py`**：新增 `_sync_mobile_spaces()`（带结构去重与 CAS 冲突重试），在 `reconcile_all` 及工作区/Tab/窗格/终端生命周期变更时自动同步；按用户偏好保留退出 `agy` 后残留在 Inbox 中的 `idle` 状态不做清空。
+- **`tests/test_daemon.py`**：新增 `test_daemon_syncs_mobile_spaces_and_preserves_native_spaces` 覆盖普通 shell + Agent 混合镜像、原生 Space 保留、CAS 版本冲突重试与状态事件零多余写入。
+
+### 验证状态
+- `ruff check src tests`：通过（0 errors）。
+- `pytest -v`：27/27 通过（1.25s）。
+- 未实测项：重启本机 `hb daemon` 后在手机端 **Spaces** 页查看全部桌面工作区与普通 Linux shell Tab（如 `t23`）的实机显示与交互效果。
+
+---
+
 ## 2026-12-07（`main`）：剥离 `hc` 内层 `PS1` 的 OSC 0 覆写，防止退出 `agy` 后手机端标题退回 `user@host`
 
 ### 问题排查

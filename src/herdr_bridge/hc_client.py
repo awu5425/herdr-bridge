@@ -12,7 +12,7 @@ from typing import Any
 
 log = logging.getLogger("herdr_bridge.hc")
 _STREAM_LIMIT = 4 * 1024 * 1024  # 4 MiB; avoids LimitOverrunError on large snapshots
-_NON_RETRYABLE = frozenset({"terminal.kill", "terminal.rm", "terminal.run"})
+_NON_RETRYABLE = frozenset({"terminal.kill", "terminal.rm", "terminal.run", "doc.set"})
 
 
 class HcError(RuntimeError):
@@ -190,6 +190,14 @@ class AsyncHcRpc:
 
     async def kill_terminal(self, terminal: str) -> dict[str, Any]:
         return await self.call("terminal.kill", {"terminal": terminal})
+
+    async def get_doc(self, name: str) -> tuple[Any, int]:
+        res = await self.call("doc.get", {"name": name})
+        return res.get("value"), int(res.get("version", 0))
+
+    async def set_doc(self, name: str, value: Any, version: int) -> int:
+        res = await self.call("doc.set", {"name": name, "value": value, "version": version})
+        return int(res.get("version", version + 1))
 
     async def close(self) -> None:
         if self._proc:

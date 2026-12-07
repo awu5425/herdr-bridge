@@ -19,7 +19,12 @@ from typing import Any
 from .config import BridgeConfig
 from .hc_client import AsyncHcRpc, HcError, subscribe_hc_events
 from .herdr_client import AsyncHerdrClient, HerdrError
-from .mapper import build_hc_labels, map_hc_terminal_to_herdr
+from .mapper import (
+    build_hc_labels,
+    build_mobile_spaces,
+    map_hc_terminal_to_herdr,
+    merge_herdr_app_doc,
+)
 from .state import Binding, BindingStore
 
 log = logging.getLogger("herdr_bridge.daemon")
@@ -118,6 +123,8 @@ class BridgeDaemon:
         self.panes: dict[str, dict[str, Any]] = {}
         self.hc_terminals: dict[str, dict[str, Any]] = {}
         self._pane_sync: dict[str, _PaneSync] = {}
+        self._spaces_lock = asyncio.Lock()
+        self._last_spaces_payload: list[dict[str, Any]] | None = None
         self._herdr_connected = self._hc_connected = False
         self._herdr_reconnects = self._hc_reconnects = 0
         self._last_error: str | None = None
@@ -198,10 +205,35 @@ class BridgeDaemon:
             await self._sync_labels(b.pane_id, b.hc_address)
             await self._sync_hc_terminal_to_herdr(self.hc_terminals[b.hc_address], binding=b)
 
+        await self._sync_mobile_spaces()
         self._write_status()
         log.info("op=reconcile panes=%d hc=%d active=%d linked=%d pruned=%d elapsed_ms=%.1f",
                  len(self.panes), len(self.hc_terminals), len(active), linked,
                  len(closed) + len(missing_hc), (time.monotonic() - t0) * 1000)
+
+    async def _sync_mobile_spaces(self) -> None:
+        """Mirror active desktop Herdr workspaces/tabs/panes into hc's herdr-app Spaces doc."""
+        if not self.cfg.sync_mobile_spaces or not hasattr(self.hc, "get_doc"):
+            return
+        async with self._spaces_lock:
+            bridge_spaces = build_mobile_spaces(
+                self.workspaces, self.tabs, self.panes, self.hc_terminals, self.store.all_bindings()
+            )
+            if bridge_spaces == self._last_spaces_payload:
+                return
+            for attempt in range(2):
+                try:
+                    existing, version = await self.hc.get_doc("herdr-app")
+                    merged = merge_herdr_app_doc(existing, bridge_spaces)
+                    await self.hc.set_doc("herdr-app", merged, version)
+                    self._last_spaces_payload = bridge_spaces
+                    log.info("op=sync_mobile_spaces spaces=%d version=%d", len(bridge_spaces), version + 1)
+                    return
+                except (OSError, HcError) as exc:
+                    if attempt == 0 and isinstance(exc, HcError) and not exc.retryable:
+                        continue  # Retry once on CAS version conflict
+                    self._err("sync_mobile_spaces", exc, spaces=len(bridge_spaces))
+                    return
 
     async def _sync_labels(self, pane_id: str, hc_address: str) -> None:
         if not (pane := self.panes.get(pane_id)):
@@ -294,6 +326,13 @@ class BridgeDaemon:
             dirty = True
         if dirty:
             self._write_status()
+        if etype in (
+            "workspace_created", "workspace_updated", "workspace_metadata_updated",
+            "workspace_renamed", "workspace_closed",
+            "tab_created", "tab_renamed", "tab_closed",
+            "pane_created", "pane_moved", "pane_closed",
+        ):
+            await self._sync_mobile_spaces()
 
     async def handle_hc_event(self, evt: dict[str, Any]) -> None:
         """Process a snapshot/missed/event frame from hc."""
@@ -304,11 +343,13 @@ class BridgeDaemon:
             self._write_status()
             for term in list(self.hc_terminals.values()):
                 await self._sync_hc_terminal_to_herdr(term)
+            await self._sync_mobile_spaces()
         elif kind == "missed":
             log.warning("op=hc_events_missed action=reconcile_all")
             await self.reconcile_all()
         elif isinstance(params := evt.get("params"), dict):
-            if params.get("type") == "removed" and (addr := str(params.get("terminal") or "")):
+            ev_type = params.get("type")
+            if ev_type == "removed" and (addr := str(params.get("terminal") or "")):
                 self.hc_terminals.pop(addr, None)
                 for b in self.store.unbind_hc(addr):
                     ps = self._pane_sync.setdefault(b.pane_id, _PaneSync())
@@ -320,8 +361,11 @@ class BridgeDaemon:
                                 pass
                     self._gc_pane_sync(b.pane_id, ps)
                 self._write_status()
+                await self._sync_mobile_spaces()
             elif (term := self._merge_hc_event(params)) is not None:
                 await self._sync_hc_terminal_to_herdr(term)
+                if ev_type in ("created", "labels", "finished", "lost", "restarted"):
+                    await self._sync_mobile_spaces()
 
     def _merge_hc_event(self, params: dict[str, Any]) -> dict[str, Any] | None:
         ev_type, data = str(params.get("type") or ""), params.get("data")

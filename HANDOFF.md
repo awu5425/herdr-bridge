@@ -35,7 +35,7 @@ ruff check src tests
 ### 最近验证结果（`main` 分支）
 
 - **静态检查**：`ruff check src tests` → **All checks passed! (exit 0)**
-- **离线单测 + 并发/抖动/真实 PTY 测试**：`pytest -v` → **26 passed in 1.67s (exit 0)**
+- **离线单测 + 并发/抖动/真实 PTY 测试**：`pytest -v` → **27 passed in 1.25s (exit 0)**
   - `tests/test_cli.py`（`hc ls --json` 字符串/字典 `status` 兼容、`hb hook-init bash` 真实 PTY 交互式 `bash -i` 退出 `agy-panya` 光标复位与 `$?` 保留验证）
   - `tests/test_mapper.py`（名称清洗、CJK/长度截断、`tui.*` 标签、OSC 7501 状态映射、`antigravity`/`agy` 回退 `hc`）
   - `tests/test_state.py`（SQLite WAL 1:1 约束、单调 `seq`、`pane_moved` 迁移）

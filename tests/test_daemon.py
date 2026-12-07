@@ -7,6 +7,7 @@ import pytest
 
 from herdr_bridge.config import BridgeConfig
 from herdr_bridge.daemon import BridgeDaemon
+from herdr_bridge.hc_client import HcError
 from herdr_bridge.herdr_client import HerdrError
 from herdr_bridge.state import BindingStore
 
@@ -365,3 +366,85 @@ async def test_daemon_tab_and_workspace_closed_cleanup_bindings(tmp_path: Path) 
     assert store.get_by_pane("w1:p1") is None
     assert ("t1", {"tui.attached": "0"}) in hc.labels_set
     assert store.get_by_pane("w2:p1") is not None
+
+
+@pytest.mark.asyncio
+async def test_daemon_syncs_mobile_spaces_and_preserves_native_spaces(tmp_path: Path) -> None:
+    """Plain shell tabs and agent tabs both sync to herdr-app Spaces without clobbering native spaces."""
+    cfg = BridgeConfig(state_dir=tmp_path)
+    store = BindingStore(cfg.bindings_path)
+    store.bind("w1:p1", "t1", workspace_id="w1", tab_id="w1:t1")
+    store.bind("w1:p2", "t2", workspace_id="w1", tab_id="w1:t2")
+
+    snap = {
+        "workspaces": [{"workspace_id": "w1", "label": "herdr-bridge"}],
+        "tabs": [
+            {"tab_id": "w1:t1", "workspace_id": "w1", "label": "agy: panya"},
+            {"tab_id": "w1:t2", "workspace_id": "w1", "label": "2"},
+        ],
+        "panes": [
+            {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "cwd": "/repo/hb"},
+            {"pane_id": "w1:p2", "workspace_id": "w1", "tab_id": "w1:t2", "cwd": "/repo/hb"},
+        ],
+    }
+    terminals = [
+        {"address": "t1", "state": "live", "cwd": "/repo/hb", "labels": {"tui.pane": "w1:p1", "tui.attached": "1"}, "status": {"app": "antigravity", "state": "working"}},
+        {"address": "t2", "state": "live", "cwd": "/repo/hb", "labels": {"tui.pane": "w1:p2", "tui.attached": "1"}, "status": None},
+    ]
+
+    class DocFakeHc(FakeAsyncHc):
+        def __init__(self, terms: list[dict[str, Any]]) -> None:
+            super().__init__(terms)
+            self.doc_val: Any = {
+                "customKey": 42,
+                "spaces": [{"id": "spnative1234", "name": "My Phone Space", "folder": "~", "tabs": []}],
+            }
+            self.doc_ver = 1
+            self.fail_first_set = True
+            self.set_calls = 0
+
+        async def get_doc(self, name: str) -> tuple[Any, int]:
+            assert name == "herdr-app"
+            return self.doc_val, self.doc_ver
+
+        async def set_doc(self, name: str, value: Any, version: int) -> int:
+            assert name == "herdr-app"
+            self.set_calls += 1
+            if self.fail_first_set:
+                self.fail_first_set = False
+                self.doc_ver += 1
+                raise HcError("doc.set rejected (conflict): version mismatch", retryable=False)
+            assert version == self.doc_ver
+            self.doc_val = value
+            self.doc_ver += 1
+            return self.doc_ver
+
+    herdr = FakeAsyncHerdr(snap)
+    hc = DocFakeHc(terminals)
+    daemon = BridgeDaemon(cfg, herdr_client=herdr, hc_rpc=hc, store=store)
+
+    # Reconcile retries once on CAS conflict and writes both agent + plain-shell tabs
+    await daemon.reconcile_all()
+    assert hc.set_calls == 2
+    assert hc.doc_val["customKey"] == 42
+    spaces = hc.doc_val["spaces"]
+    assert len(spaces) == 2
+    assert spaces[0]["name"] == "herdr-bridge"
+    assert spaces[0]["folder"] == "/repo/hb"
+    assert [t["name"] for t in spaces[0]["tabs"]] == ["agy: panya", "2"]
+    assert spaces[0]["tabs"][1]["root"]["children"][0]["content"] == {"terminal": "t2"}
+    assert spaces[1]["id"] == "spnative1234"
+
+    # Status-only hc event must NOT trigger another doc.set write
+    await daemon.handle_hc_event(
+        {"type": "event", "params": {"terminal": "t1", "type": "status", "data": {"app": "antigravity", "state": "idle"}}}
+    )
+    assert hc.set_calls == 2
+
+    # Closing tab w1:t2 removes plain-shell tab from mobile Spaces while preserving native space
+    await daemon.handle_herdr_event(
+        {"event": "tab_closed", "data": {"type": "tab_closed", "tab_id": "w1:t2", "workspace_id": "w1"}}
+    )
+    assert hc.set_calls == 3
+    assert [t["name"] for t in hc.doc_val["spaces"][0]["tabs"]] == ["agy: panya"]
+    assert hc.doc_val["spaces"][1]["id"] == "spnative1234"

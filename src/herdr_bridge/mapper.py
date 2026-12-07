@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, NamedTuple
 
 from .config import VALID_ERROR_MODES, validate_name_template
+
+_BRIDGE_SPACE_PREFIX = "spb0d6e0"
 
 _DISALLOWED = re.compile(r"[^a-z0-9_-]+")
 _MULTI_DASH = re.compile(r"[-_]{2,}")
@@ -150,3 +153,79 @@ def map_hc_terminal_to_herdr(
         raw_state == "blocked" and prev_hc_state != "blocked",
         msg or f"{agent_label} requires attention in hc {hc_name}",
     )
+
+
+def _bridge_doc_id(prefix: str, raw_id: str) -> str:
+    digest = hashlib.sha256(f"herdr-bridge:{prefix}:{raw_id}".encode()).hexdigest()[:26]
+    return f"{prefix}b0d6e0{digest}"
+
+
+def build_mobile_spaces(
+    workspaces: dict[str, dict[str, Any]],
+    tabs: dict[str, dict[str, Any]],
+    panes: dict[str, dict[str, Any]],
+    hc_terminals: dict[str, dict[str, Any]],
+    bindings: list[Any],
+) -> list[dict[str, Any]]:
+    """Build herdr-app Space entries mirroring desktop Herdr workspaces/tabs/panes."""
+    # Group live bound panes by workspace -> tab, preserving Herdr order.
+    by_ws: dict[str, dict[str, list[Any]]] = {}
+    for b in bindings:
+        pane = panes.get(b.pane_id)
+        if not pane or b.hc_address not in hc_terminals:
+            continue
+        ws_id = str(pane.get("workspace_id") or b.workspace_id or "")
+        tab_id = str(pane.get("tab_id") or b.tab_id or "")
+        if not ws_id or not tab_id:
+            continue
+        by_ws.setdefault(ws_id, {}).setdefault(tab_id, []).append(b)
+
+    ws_order = [wid for wid in workspaces if wid in by_ws] + sorted(wid for wid in by_ws if wid not in workspaces)
+    tab_rank = {tid: i for i, tid in enumerate(tabs)}
+    spaces: list[dict[str, Any]] = []
+    for ws_id in ws_order:
+        ws = workspaces.get(ws_id, {})
+        ws_tabs = by_ws[ws_id]
+        ordered_tids = sorted(ws_tabs, key=lambda tid: (tab_rank.get(tid, 10**9), tid))
+        folder = ""
+        doc_tabs: list[dict[str, Any]] = []
+        for tab_id in ordered_tids:
+            tb = tabs.get(tab_id, {})
+            tab_doc_id = _bridge_doc_id("tb", tab_id)
+            children: list[dict[str, Any]] = []
+            for b in ws_tabs[tab_id]:
+                pane = panes.get(b.pane_id, {})
+                term = hc_terminals.get(b.hc_address, {})
+                if not folder:
+                    folder = str(pane.get("cwd") or pane.get("foreground_cwd") or term.get("cwd") or "")
+                children.append({
+                    "content": {"terminal": b.hc_address},
+                    "id": _bridge_doc_id("p", b.pane_id),
+                    "type": "block",
+                })
+            if children:
+                doc_tabs.append({
+                    "id": tab_doc_id,
+                    "name": str(tb.get("label") or tab_id),
+                    "root": {"children": children, "id": tab_doc_id, "type": "row"},
+                })
+        if doc_tabs:
+            spaces.append({
+                "folder": folder,
+                "id": _bridge_doc_id("sp", ws_id),
+                "name": str(ws.get("label") or ws_id),
+                "tabs": doc_tabs,
+            })
+    return spaces
+
+
+def merge_herdr_app_doc(existing: Any, bridge_spaces: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge bridge-managed spaces into herdr-app doc without disturbing native spaces."""
+    doc = dict(existing) if isinstance(existing, dict) else {}
+    raw_spaces = doc.get("spaces") if isinstance(doc.get("spaces"), list) else []
+    native_spaces = [
+        sp for sp in raw_spaces
+        if isinstance(sp, dict) and not str(sp.get("id") or "").startswith(_BRIDGE_SPACE_PREFIX)
+    ]
+    doc["spaces"] = [*bridge_spaces, *native_spaces]
+    return doc

@@ -62,6 +62,7 @@ mode = "auto"                 # "auto" | "opt-in"
 on_pane_close = "keep"        # "keep" | "kill"
 hc_keep = true                # pass --keep to hc run
 notify_on_blocked = true      # show Herdr notification on blocked state
+sync_mobile_spaces = true     # mirror desktop Herdr workspaces/tabs/panes into mobile herdr-app Spaces
 error_as = "blocked"          # "blocked" | "unknown"
 name_template = ""            # "" lets mobile hc show live Terminal.title; set e.g. "{ws_slug}-{pane_short}" for static names
 exclude_workspaces = []       # workspace IDs or labels to skip in auto mode

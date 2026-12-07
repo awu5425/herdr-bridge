@@ -14,8 +14,9 @@ VALID_CLOSE_POLICIES = ("keep", "kill")
 VALID_ERROR_MODES = ("blocked", "unknown")
 TEMPLATE_VARS = {"ws_slug": "w", "pane_short": "p", "ws_id": "w"}
 _ALLOWED_KEYS = frozenset({
-    "mode", "on_pane_close", "hc_keep", "notify_on_blocked", "error_as", "name_template",
-    "exclude_workspaces", "herdr_bin", "hc_bin", "herdr_socket", "state_dir", "source_id",
+    "mode", "on_pane_close", "hc_keep", "notify_on_blocked", "sync_mobile_spaces",
+    "error_as", "name_template", "exclude_workspaces",
+    "herdr_bin", "hc_bin", "herdr_socket", "state_dir", "source_id",
 })
 
 
@@ -53,6 +54,7 @@ class BridgeConfig:
     on_pane_close: str = "keep"
     hc_keep: bool = True
     notify_on_blocked: bool = True
+    sync_mobile_spaces: bool = True
     error_as: str = "blocked"
     name_template: str = ""
     exclude_workspaces: list[str] = field(default_factory=list)
@@ -66,7 +68,7 @@ class BridgeConfig:
         for k, v, ok in (("mode", self.mode, VALID_MODES), ("on_pane_close", self.on_pane_close, VALID_CLOSE_POLICIES), ("error_as", self.error_as, VALID_ERROR_MODES)):
             if not isinstance(v, str) or v not in ok:
                 raise ConfigError(f"Invalid {k}={v!r}; expected one of: {', '.join(ok)}")
-        for k, v in (("hc_keep", self.hc_keep), ("notify_on_blocked", self.notify_on_blocked)):
+        for k, v in (("hc_keep", self.hc_keep), ("notify_on_blocked", self.notify_on_blocked), ("sync_mobile_spaces", self.sync_mobile_spaces)):
             if not isinstance(v, bool):
                 raise ConfigError(f"Invalid {k}={v!r}; expected bool, got {type(v).__name__}")
         for k, v in (("herdr_bin", self.herdr_bin), ("hc_bin", self.hc_bin), ("source_id", self.source_id)):
