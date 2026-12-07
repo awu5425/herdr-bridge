@@ -17,7 +17,7 @@
 ### 验证状态
 - `ruff check src tests`：通过（0 errors）。
 - `pytest -v`：27/27 通过（1.25s）。
-- 未实测项：重启本机 `hb daemon` 后在手机端 **Spaces** 页查看全部桌面工作区与普通 Linux shell Tab（如 `t23`）的实机显示与交互效果。
+- 本机实机 UAT：重启 `hb daemon` 后 `op=sync_mobile_spaces spaces=5 version=3` 零报错写入 `herdr-app` 文档，用户确认手机端 **Spaces** 页已正常看到全部桌面工作区与普通 Linux shell 终端 `t23`（UAT 通过）。
 
 ---
 
@@ -34,7 +34,7 @@
 - `ruff check src tests`：通过（0 errors）。
 - `pytest -v`：26/26 通过（1.18s）。
 - `hb hook-init bash | bash -n`：语法通过。
-- 未实测项：用户在 Herdr 窗格内 `source ~/.bashrc`（或新开 Tab）退出 `agy` 后的手机端标题保真效果。
+- 本机实机 UAT：用户确认在 Herdr 窗格内退出 `agy` 后手机端标题保持与主机 Tab 一致，不再跳回 `user@host`（UAT 通过）。
 
 ---
 

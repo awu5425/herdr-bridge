@@ -53,6 +53,8 @@ ruff check src tests
   - 重启 `hb daemon` 后，`hb doctor` 确认 `herdr=True hc=True bindings=5 reconnects=(0/0)`，无 `last_error`；`hb daemon logs` 确认 `op=reconcile panes=5 hc=16 active=5 linked=5 pruned=0 elapsed_ms=381.3`；`herdr agent list` 确认纳秒级 `uint64` HLC `seq` 正常同步活跃 Agent 状态。
   - 用户实机验证退出 `agy`/`agy-*` 后终端光标正确归底并新起一行，不再覆写屏幕中上部（UAT 通过）。
   - 用户实机验证默认不设静态 `hc --name`（`name_template = ""`）后，新开 Herdr Tab 运行 `agy` 时手机端实时显示与主机一致的动态 `Terminal.title`（UAT 通过）。
+  - 用户实机验证剥离 `hc` 内层 `PS1` OSC-0 标题覆写后，退出 `agy` 时手机端标题保持与主机 Tab 一致（UAT 通过）。
+  - 用户实机验证重启 `hb daemon` 后 `op=sync_mobile_spaces spaces=5 version=3` 成功写入 `herdr-app` 文档，手机端 **Spaces** 页已完整显示全部桌面工作区及普通 Linux shell Tab（如 `herdr-bridge / 2` → `t23`）（UAT 通过）。
 
 ---
 
