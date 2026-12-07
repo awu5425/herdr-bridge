@@ -15,7 +15,7 @@
 - `ruff check src tests`：通过（0 errors）。
 - `pytest -v`：26/26 通过（含真实 PTY 交互式 `bash -i` 验证）。
 - `hb hook-init bash | bash -n`：语法通过。
-- 未实测项：用户在真实 Herdr 窗格内 `source ~/.bashrc`（或新开分屏）后执行 `agy-*` 并退出的真机视觉体感。
+- 本机实机 UAT：已重启 `hb daemon` 验证 `bindings.db` 自动回链、`uint64` HLC `seq` 在 `herdr 0.9.5` 同步正常；用户真机确认退出 `agy-*` 光标复位效果测试通过。
 
 ---
 

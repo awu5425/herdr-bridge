@@ -49,8 +49,9 @@ ruff check src tests
   - 端到端守护进程三项合计：`6,334.5 ms` → `34.40 ms`（**184x**）
   - `build_hc_name`（200 次冲突）：原实现碰撞丢弃仅 100/200 唯一 → 现 O(log K) 指数二分实现 200/200（及 500/500）唯一
 - **协议 Schema 核验（只读）**：已对照本机 `herdr api schema --json` 与 `hc schema` 核实 `seq` 为 `uint64` 及 `events.subscribe` 事件类型与参数。
-- **未在本次分支改动后重测的本机实测项（因协作约定禁止改动用户已运行的旧 Herdr 窗格进程）**：
-  - 合并分支并重启本机运行态 `hb daemon` 后的实机 `hb doctor` / `hb ls` / `blocked` 桌面与手机端双向弹窗体感验收。
+- **本机实机 UAT 验证**：
+  - 重启 `hb daemon` 后，`hb doctor` 确认 `herdr=True hc=True bindings=5 reconnects=(0/0)`，无 `last_error`；`hb daemon logs` 确认 `op=reconcile panes=5 hc=16 active=5 linked=5 pruned=0 elapsed_ms=381.3`；`herdr agent list` 确认纳秒级 `uint64` HLC `seq` 正常同步活跃 Agent 状态。
+  - 用户实机验证退出 `agy`/`agy-*` 后终端光标正确归底并新起一行，不再覆写屏幕中上部（UAT 通过）。
 
 ---
 
@@ -77,5 +78,5 @@ ruff check src tests
 
 ## 待办与下一步
 
-1. **审阅并合并 `refactor/hardening-10x` 到 `main`**（注意：新存储文件名为 `bindings.db`，重启 `hb daemon` 后 `reconcile_all` 会通过 `hc` 的 `tui.pane` 标签自动回链全部活跃窗格）。
-2. **端到端实机验收**：重启 daemon 后运行 `hb doctor` / `hb ls`，并在 Herdr 中新建测试工作区/分屏验证 `blocked` 通知联动与 `ctrl+\` 脱离重连体验。
+1. 按需将 `main` 推送至 `origin/main` 并清理本地过渡分支 `refactor/hardening-10x` 及旧版 `~/.local/state/herdr-bridge/bindings.json` / `bindings.lock`。
+2. 持续使用中如遇新的多端边界问题，先通过 `hb doctor`（含 `last_error` 与重连计数）及 `hb daemon logs`（`op=...` 结构化日志）快速定位。
