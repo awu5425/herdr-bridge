@@ -14,7 +14,7 @@
 ### 验证状态
 - `ruff check src tests`：通过（0 errors）。
 - `pytest -v`：26/26 通过（1.29s）。
-- 未实测项：用户在 Herdr 中新开 Tab 运行 `agy` 后，手机端对无 `name` 终端的标题展示效果。
+- 本机实机 UAT：用户在 Herdr 新开 Tab 运行 `agy-3` 后，手机端标题已实时与主机端保持一致（UAT 通过）。
 
 ---
 

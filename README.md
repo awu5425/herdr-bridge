@@ -63,7 +63,7 @@ on_pane_close = "keep"        # "keep" | "kill"
 hc_keep = true                # pass --keep to hc run
 notify_on_blocked = true      # show Herdr notification on blocked state
 error_as = "blocked"          # "blocked" | "unknown"
-name_template = "{ws_slug}-{pane_short}"
+name_template = ""            # "" lets mobile hc show live Terminal.title; set e.g. "{ws_slug}-{pane_short}" for static names
 exclude_workspaces = []       # workspace IDs or labels to skip in auto mode
 ```
 
