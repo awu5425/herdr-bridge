@@ -89,6 +89,7 @@ def test_enter_pane_creates_hc_and_handles_detach_vs_exit(tmp_path: Path, monkey
     )
     assert rc == DETACHED_RETURN_CODE
     assert hc_detach.attach_calls == ["t99"]
+    assert hc_detach.run_calls[0]["name"] is None
     assert hc_detach.run_calls[0]["extra_env"] == {"HERDR_BRIDGE_DISABLE": "1"}
     assert store.get_by_pane("w1:p1").hc_address == "t99"
     assert ("t99", {"tui.attached": "0"}) in hc_detach.label_calls

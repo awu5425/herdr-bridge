@@ -100,9 +100,12 @@ def enter_pane_session(
             if addr:
                 hc.set_labels(addr, labels)
             else:
-                names = {str(t["name"]) for t in hc.list_terminals(False) if t.get("name")}
+                name: str | None = None
+                if cfg.name_template:
+                    names = {str(t["name"]) for t in hc.list_terminals(False) if t.get("name")}
+                    name = build_hc_name(ws_label, ws_id or "ws", pane_id, names, cfg.name_template)
                 created = hc.run_bg_terminal(
-                    cwd=cwd or os.getcwd(), name=build_hc_name(ws_label, ws_id or "ws", pane_id, names, cfg.name_template),
+                    cwd=cwd or os.getcwd(), name=name,
                     labels=labels, keep=cfg.hc_keep, argv=command_argv, extra_env={"HERDR_BRIDGE_DISABLE": "1"},
                 )
                 if not (addr := str(created.get("address") or "").strip()):

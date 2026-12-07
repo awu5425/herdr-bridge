@@ -147,7 +147,7 @@ def _cmd_ls(cfg: BridgeConfig, as_json: bool) -> int:
         rows.append({
             "workspace_id": w.get("workspace_id", b.workspace_id), "workspace": w.get("label", b.workspace_id),
             "tab": tb.get("label", b.tab_id), "pane_id": b.pane_id, "hc_address": b.hc_address,
-            "hc_name": tm.get("name") or "", "hc_state": _extract_hc_state(tm),
+            "hc_name": tm.get("name") or tm.get("title") or "", "hc_state": _extract_hc_state(tm),
         })
     if as_json:
         print(json.dumps({"bindings": rows}, indent=2))

@@ -56,6 +56,8 @@ def build_hc_name(
     ws_label: str, ws_id: str, pane_id: str, existing_names: set[str], template: str = _DEFAULT_TPL
 ) -> str:
     """Generate a unique <=32 char hc name matching [a-z0-9_-]{1,32} in O(log K) collisions."""
+    if not template:
+        raise ValueError("template must be non-empty when calling build_hc_name")
     if template != _DEFAULT_TPL:
         validate_name_template(template)
     ws_id_slug = slugify_hc_component(ws_id, "ws")

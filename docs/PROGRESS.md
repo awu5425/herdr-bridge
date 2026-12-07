@@ -2,6 +2,22 @@
 
 > 按时间倒序记录每次会话的工作内容、关键决策、验证状态与遗留事项。
 
+## 2026-12-07（`main`）：默认不设静态 `hc --name`，避免遮蔽动态 `Terminal.title`
+
+### 改动原因
+- 核查 `hc schema`（`herdr-core 0.1.17`）无 `terminal.rename` 接口且 `Terminal.name` 创建后不可改，导致原本传入的 `--name {ws_slug}-{pane_short}`（如 `herdr-bridge-p6`）在手机端遮蔽了 `agy` 动态更新的 `Terminal.title`（如 `agy: martin [P3]`）。
+
+### 完成事项
+- **`src/herdr_bridge/config.py` / `pane_entry.py` / `mapper.py` / `cli.py`**：允许并默认 `name_template = ""`（新建 `hc` 终端时不传 `--name`，`Terminal.name` 为 `None`；如需旧版静态命名可在 `config.toml` 配 `name_template = "{ws_slug}-{pane_short}"`）；`hb ls` 在无静态 `name` 时回退展示 `Terminal.title`。
+- **`tests/test_pane_entry.py`**：验证默认创建 `hc` 终端 `name is None`。
+
+### 验证状态
+- `ruff check src tests`：通过（0 errors）。
+- `pytest -v`：26/26 通过（1.29s）。
+- 未实测项：用户在 Herdr 中新开 Tab 运行 `agy` 后，手机端对无 `name` 终端的标题展示效果。
+
+---
+
 ## 2026-12-07（`main`）：修复退出 `agy`/`antigravity` 后 shell prompt 覆写屏幕中上部问题
 
 ### 问题排查

@@ -28,9 +28,13 @@ def default_config_path() -> Path:
 
 
 def validate_name_template(template: str) -> str:
-    """Validate hc name_template placeholders up front."""
-    if not isinstance(template, str) or not template.strip():
-        raise ConfigError("name_template must be a non-empty string (e.g. '{ws_slug}-{pane_short}')")
+    """Validate hc name_template placeholders up front (empty string disables static --name)."""
+    if not isinstance(template, str):
+        raise ConfigError(f"name_template must be a string, got {type(template).__name__}")
+    if template == "":
+        return template
+    if not template.strip():
+        raise ConfigError("name_template must be empty or a valid template (e.g. '{ws_slug}-{pane_short}')")
     try:
         rendered = template.format(**TEMPLATE_VARS)
     except (KeyError, IndexError, ValueError, AttributeError) as exc:
@@ -50,7 +54,7 @@ class BridgeConfig:
     hc_keep: bool = True
     notify_on_blocked: bool = True
     error_as: str = "blocked"
-    name_template: str = "{ws_slug}-{pane_short}"
+    name_template: str = ""
     exclude_workspaces: list[str] = field(default_factory=list)
     herdr_bin: str = field(default_factory=lambda: os.environ.get("HERDR_BIN_PATH", "herdr"))
     hc_bin: str = "hc"
